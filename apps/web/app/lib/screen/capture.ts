@@ -1,15 +1,14 @@
 import { extractTextFromImage, terminateOCRWorker } from "./ocr";
+import { getApiOrigin, getAuthHeaders } from "../api/client";
 
-const DEFAULT_SCREEN_ANALYSIS_INTERVAL_MS = 2500;
-
-const API_BASE_URL =
-  process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000/api";
+const DEFAULT_SCREEN_ANALYSIS_INTERVAL_MS = 3000;
+const API_BASE_URL = `${getApiOrigin()}/api`;
 
 let screenShareStream: MediaStream | null = null;
 let screenShareConsumers = 0;
 let screenSharePrompt: Promise<MediaStream> | null = null;
 
-type ScreenAnalysisResponse = {
+export type ScreenAnalysisResponse = {
   headline?: string;
   analysis?: string;
   suggestedAction?: string;
@@ -28,22 +27,9 @@ type ScreenCaptureLoopOptions = {
 
 export type ScreenCaptureLoop = {
   stop: () => void;
+  captureNow: () => Promise<void>;
 };
 
-/**
- * Acquires (or reuses) a single screen-share stream that ALWAYS includes audio.
- *
- * IMPORTANT: We always request audio:true on the underlying getDisplayMedia call,
- * regardless of the `audio` param, so that:
- *  - The user is only ever prompted ONCE per session (no double prompts)
- *  - OCR (video-only consumers) and AudioEngine (audio consumer) share the
- *    exact same stream/surface — they stay in sync
- *  - "Share system audio" (YouTube, Spotify, YT Music, anything) is captured
- *    from the very first prompt, no matter which consumer asks first
- *
- * The `audio` param is now only used to decide whether the CALLER cares about
- * audio tracks being present — it no longer changes the getDisplayMedia request.
- */
 export async function acquireScreenShareStream(audio = false) {
   if (screenShareStream) {
     screenShareConsumers += 1;
@@ -52,16 +38,10 @@ export async function acquireScreenShareStream(audio = false) {
 
   if (!screenSharePrompt) {
     screenSharePrompt = navigator.mediaDevices.getDisplayMedia({
-      // No displaySurface constraint: lets Chrome offer Tab / Window / Entire
-      // Screen, and lets the user pick whichever supports system audio best.
       video: {
         frameRate: 15,
       },
-      // ALWAYS request audio so OCR-only callers don't lock in an audio-less
-      // stream that AudioEngine would then have to re-prompt for.
       audio: {
-        // These constraints are advisory; Chrome decides what it can deliver
-        // based on the surface picked (tab/window/screen) and user checkbox.
         echoCancellation: false,
         noiseSuppression: false,
         autoGainControl: false,
@@ -69,8 +49,11 @@ export async function acquireScreenShareStream(audio = false) {
     } as DisplayMediaStreamOptions);
   }
 
-  screenShareStream = await screenSharePrompt;
-  screenSharePrompt = null;
+  try {
+    screenShareStream = await screenSharePrompt;
+  } finally {
+    screenSharePrompt = null;
+  }
   screenShareConsumers = 1;
 
   const audioTracks = screenShareStream.getAudioTracks();
@@ -78,13 +61,10 @@ export async function acquireScreenShareStream(audio = false) {
 
   if (audio && audioTracks.length === 0) {
     console.warn(
-      "[ScreenCapture] No system audio captured. " +
-      "In the share dialog, make sure 'Share tab audio' / 'Share system audio' is checked, " +
-      "and prefer sharing a 'Chrome Tab' or 'Window' rather than 'Entire Screen' for more reliable audio on Windows.",
+      "[ScreenCapture] No system audio captured. Check 'Share tab audio' or 'Share system audio' in the prompt.",
     );
   }
 
-  // If a track ends (user clicks "Stop sharing"), fully reset state.
   screenShareStream.getTracks().forEach((track) => {
     track.addEventListener("ended", () => {
       releaseScreenShareStream(true);
@@ -132,11 +112,57 @@ async function captureFrame(video: HTMLVideoElement) {
   return canvas.toDataURL("image/jpeg", 0.72);
 }
 
+async function postScreenAnalysis(payload: {
+  sessionId: string;
+  transcript: string;
+  image?: string;
+  ocrText?: string;
+}): Promise<ScreenAnalysisResponse | null> {
+  const response = await fetch(`${API_BASE_URL}/screen/analyze`, {
+    method: "POST",
+    credentials: "include",
+    headers: getAuthHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify(payload),
+  });
+
+  if (!response.ok) {
+    const errJson = await response.json().catch(() => null);
+    throw new Error(errJson?.message || "Screen analysis request failed.");
+  }
+
+  const data = (await response.json()) as {
+    analysis?: ScreenAnalysisResponse;
+  };
+
+  return data.analysis ?? null;
+}
+
+export async function analyzeDesktopScreenNow(options: {
+  sessionId: string;
+  transcript: string;
+}): Promise<ScreenAnalysisResponse | null> {
+  const desktopControls = (window as any).desktopControls;
+  if (desktopControls?.captureScreenContext) {
+    const capture = (await desktopControls.captureScreenContext()) as {
+      imageDataUrl?: string;
+      ocrText?: string;
+    } | null;
+
+    if (capture && (capture.imageDataUrl || capture.ocrText)) {
+      return postScreenAnalysis({
+        sessionId: options.sessionId,
+        transcript: options.transcript,
+        image: capture.imageDataUrl,
+        ocrText: capture.ocrText,
+      });
+    }
+  }
+  return null;
+}
+
 export async function startScreenAnalysisLoop(
   options: ScreenCaptureLoopOptions,
 ): Promise<ScreenCaptureLoop> {
-  // Note: always acquires the audio-inclusive stream now (see above);
-  // this consumer just doesn't use the audio tracks itself.
   const stream = await acquireScreenShareStream(false);
 
   const video = document.createElement("video");
@@ -148,37 +174,39 @@ export async function startScreenAnalysisLoop(
   await video.play();
 
   let stopped = false;
+  let lastOcrText = "";
+  let lastSentAt = 0;
   const intervalMs = options.intervalMs ?? DEFAULT_SCREEN_ANALYSIS_INTERVAL_MS;
 
-  const sendFrame = async () => {
+  const sendFrame = async (force = false) => {
     if (stopped) return;
 
     try {
       const image = await captureFrame(video);
       const ocrText = await extractTextFromImage(image);
+      const now = Date.now();
 
-      const response = await fetch(`${API_BASE_URL}/screen/analyze`, {
-        method: "POST",
-        credentials: "include",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          sessionId: options.sessionId,
-          transcript: options.getTranscript(),
-          image,
-          ocrText,
-        }),
-      });
-
-      if (!response.ok) {
-        throw new Error("Screen analysis request failed.");
+      if (
+        !force &&
+        ocrText &&
+        ocrText === lastOcrText &&
+        now - lastSentAt < 12000
+      ) {
+        return;
       }
 
-      const data = (await response.json()) as {
-        analysis?: ScreenAnalysisResponse;
-      };
+      lastOcrText = ocrText;
+      lastSentAt = now;
 
-      if (data.analysis) {
-        options.onAnalysis?.(data.analysis);
+      const analysis = await postScreenAnalysis({
+        sessionId: options.sessionId,
+        transcript: options.getTranscript(),
+        image,
+        ocrText,
+      });
+
+      if (analysis) {
+        options.onAnalysis?.(analysis);
       }
     } catch (error) {
       options.onError?.(
@@ -187,13 +215,14 @@ export async function startScreenAnalysisLoop(
     }
   };
 
-  await sendFrame();
+  await sendFrame(true);
 
   const timer = window.setInterval(() => {
-    void sendFrame();
+    void sendFrame(false);
   }, intervalMs);
 
   return {
+    captureNow: () => sendFrame(true),
     stop: () => {
       if (stopped) return;
       stopped = true;

@@ -19,8 +19,17 @@ import {
 
 import {
     verifyRefreshToken,
+    verifyToken,
     generateAccessToken,
 } from "../../lib/jwt.js";
+
+import {
+    createSession,
+    deleteSession,
+    isSessionRevoked,
+} from "./auth.session.js";
+
+import { getUserQuotaOverview } from "../usage/usage.service.js";
 
 import {
     ACCESS_COOKIE,
@@ -131,7 +140,24 @@ export async function authRoutes(
 
     app.post(
         "/logout",
-        async (_, reply) => {
+        async (request, reply) => {
+            try {
+                let token = (request as any).cookies?.[ACCESS_COOKIE];
+                if (!token && request.headers.authorization) {
+                    const parts = request.headers.authorization.split(" ");
+                    if (parts.length === 2 && parts[0].toLowerCase() === "bearer") {
+                        token = parts[1];
+                    }
+                }
+                if (token) {
+                    const payload = verifyToken(token);
+                    if (payload?.userId) {
+                        await deleteSession(payload.userId);
+                    }
+                }
+            } catch {
+                // Token might already be expired; still clear cookies
+            }
 
             clearAuthCookie(
                 reply
@@ -150,10 +176,14 @@ export async function authRoutes(
             preHandler: authMiddleware,
         },
         async (request, reply) => {
+            const quota = await getUserQuotaOverview(request.user!.userId);
 
             return reply.send({
                 success: true,
-                data: request.user,
+                data: {
+                    ...request.user,
+                    quota,
+                },
             });
 
         }
@@ -185,6 +215,16 @@ export async function authRoutes(
                     refreshToken
                 );
 
+            const revoked = await isSessionRevoked(payload.userId);
+            if (revoked) {
+                return reply.status(401).send({
+                    success: false,
+                    message: "Session has been signed out",
+                });
+            }
+
+            await createSession(payload.userId);
+
             const accessToken =
                 generateAccessToken({
                     userId:
@@ -205,12 +245,13 @@ export async function authRoutes(
 
                     sameSite: "lax",
 
-                    maxAge: 15 * 60,
+                    maxAge: 7 * 24 * 60 * 60,
                 }
             );
 
             return reply.send({
                 success: true,
+                accessToken,
             });
 
         } catch {

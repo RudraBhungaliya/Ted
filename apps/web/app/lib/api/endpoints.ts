@@ -15,6 +15,8 @@ export const billingApi = {
 
   getSubscription: () => apiClient.get<any>("/billing/subscription"),
 
+  getUsage: () => apiClient.get<any>("/billing/usage"),
+
   createOrder: (planId: string) =>
     apiClient.post<any>("/billing/order", {
       planId,

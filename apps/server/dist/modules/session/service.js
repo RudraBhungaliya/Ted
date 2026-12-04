@@ -104,6 +104,7 @@ function mapSessionTimeline(session) {
 import { billingRepository } from "../billing/billing.repository.js";
 import { SESSION_LIMITS } from "../../config/constants.js";
 import { BadRequestError } from "../../utils/error.js";
+import { incrementUsageStats } from "../usage/usage.service.js";
 export async function createSession(userId, mode) {
     try {
         console.log("Creating session for:", userId);
@@ -114,11 +115,11 @@ export async function createSession(userId, mode) {
         const sessionCount = await db.session.count({
             where: {
                 userId,
-                status: "COMPLETED",
+                status: { in: ["COMPLETED", "ACTIVE"] },
             },
         });
         if (sessionCount >= maxSessions) {
-            throw new BadRequestError(`Session limit reached. You have created ${sessionCount} of ${maxSessions} allowed sessions. Please upgrade your plan.`);
+            throw new BadRequestError(`Session limit reached. You have used ${sessionCount} of ${maxSessions} allowed sessions. Please upgrade your plan.`);
         }
         const session = await db.session.create({
             data: {
@@ -126,6 +127,7 @@ export async function createSession(userId, mode) {
                 mode,
             },
         });
+        void incrementUsageStats(userId, { sessions: 1 });
         console.log("Session created:", session.id);
         return session;
     }
@@ -140,7 +142,14 @@ export async function endSession(sessionId) {
             id: sessionId,
         },
     });
+    if (!existing) {
+        return null;
+    }
+    if (existing.status === "COMPLETED") {
+        return existing;
+    }
     const now = new Date();
+    const durationSeconds = Math.max(0, Math.floor((now.getTime() - existing.startedAt.getTime()) / 1000));
     const session = await db.session.update({
         where: {
             id: sessionId,
@@ -148,14 +157,19 @@ export async function endSession(sessionId) {
         data: {
             endedAt: now,
             status: "COMPLETED",
-            durationSeconds: existing
-                ? Math.floor((now.getTime() - existing.startedAt.getTime()) / 1000)
-                : null,
+            durationSeconds,
         },
     });
+    const elapsedMinutes = Math.max(1, Math.round(durationSeconds / 60));
+    void incrementUsageStats(existing.userId, { minutes: elapsedMinutes });
     // Generate session summary asynchronously
     void generateSessionSummary(sessionId);
     return session;
+}
+export async function deleteSessionById(sessionId) {
+    return db.session.delete({
+        where: { id: sessionId },
+    });
 }
 export async function getSessionById(sessionId) {
     const session = await db.session.findUnique({

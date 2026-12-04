@@ -56,9 +56,10 @@ function mergeConversationTurns(turns) {
 class RealtimeManager {
     sessions = new Map();
     sockets = new Map();
-    createSession(sessionId, mode = "interview") {
+    createSession(sessionId, mode = "interview", userId) {
         this.sessions.set(sessionId, {
             sessionId,
+            userId,
             turns: [],
             currentAiTokens: [],
             pendingUserText: "",
@@ -66,6 +67,7 @@ class RealtimeManager {
             connected: true,
             mode,
             screenContext: "",
+            micTriggersAi: false,
         });
     }
     async restoreSession(sessionId, defaultMode = "interview") {
@@ -118,6 +120,7 @@ class RealtimeManager {
         const mode = session.mode === "MEETING" ? "meeting" : "interview";
         this.sessions.set(sessionId, {
             sessionId,
+            userId: session.userId,
             turns,
             currentAiTokens: [],
             pendingUserText: "",
@@ -125,6 +128,7 @@ class RealtimeManager {
             connected: true,
             mode,
             screenContext: "",
+            micTriggersAi: false,
         });
         return true;
     }
@@ -182,6 +186,15 @@ class RealtimeManager {
     }
     getScreenContext(sessionId) {
         return this.sessions.get(sessionId)?.screenContext ?? "";
+    }
+    setMicTriggersAi(sessionId, enabled) {
+        const session = this.sessions.get(sessionId);
+        if (!session)
+            return;
+        session.micTriggersAi = enabled;
+    }
+    getMicTriggersAi(sessionId) {
+        return this.sessions.get(sessionId)?.micTriggersAi ?? false;
     }
     attachSocket(sessionId, socket) {
         this.sockets.set(sessionId, socket);

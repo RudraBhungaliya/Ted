@@ -1,5 +1,7 @@
 import { authMiddleware } from "../../middleware/auth.js";
 import { db } from "../../db/client.js";
+import { analyzeAnswer } from "./service.js";
+import { getUserQuotaOverview } from "../usage/usage.service.js";
 export async function analyticsRoutes(app) {
     app.get("/dashboard", {
         preHandler: authMiddleware,
@@ -85,42 +87,51 @@ export async function analyticsRoutes(app) {
                 startedAt: "desc",
             },
         });
-        const sessionMetrics = sessions.map((session) => ({
-            id: session.id,
-            title: session.title ?? `Session ${session.id.substring(0, 8)}`,
-            mode: session.mode,
-            startedAt: session.startedAt,
-            endedAt: session.endedAt,
-            status: session.status,
-            transcripts: session.transcripts.map((t) => ({
-                id: t.id,
-                speakerName: t.speakerName,
-                speakerType: t.speakerType,
-                text: t.text,
-                createdAt: t.createdAt,
-            })),
-            metrics: {
-                wordCount: session.analytics?.totalWords ?? 0,
-                fillerCount: session.analytics?.fillerCount ?? 0,
-                confidenceScore: session.analytics?.confidenceScore ?? 0,
-                communicationScore: session.analytics?.communicationScore ?? 0,
-                technicalScore: session.analytics?.technicalScore ?? 0,
-                starUsage: session.analytics?.communicationScore ?? 0,
-            },
-            summary: session.summary
-                ? {
-                    score: session.analytics?.technicalScore ?? 0,
-                    overview: session.summary.overview,
-                    strengths: session.summary.keyPoints ?? [],
-                    weaknesses: (session.summary.actionItems || []).filter((item) => item.toLowerCase().includes("avoid") || item.toLowerCase().includes("improve") || item.toLowerCase().includes("weakness")).slice(0, 3).length > 0
-                        ? (session.summary.actionItems || []).filter((item) => item.toLowerCase().includes("avoid") || item.toLowerCase().includes("improve") || item.toLowerCase().includes("weakness")).slice(0, 3)
-                        : (session.summary.actionItems || []).slice(0, 3),
-                    recommendations: session.summary.actionItems ?? [],
-                }
-                : null,
-        }));
+        const sessionMetrics = sessions.map((session) => {
+            const userTranscripts = session.transcripts.filter((t) => t.speakerType === "USER");
+            const starAnswers = userTranscripts.filter((t) => analyzeAnswer(t.text).usesStarFormat).length;
+            const computedStarUsage = userTranscripts.length > 0
+                ? Math.round((starAnswers / userTranscripts.length) * 100)
+                : (session.analytics?.communicationScore ?? 0);
+            return {
+                id: session.id,
+                title: session.title ?? `Session ${session.id.substring(0, 8)}`,
+                mode: session.mode,
+                startedAt: session.startedAt,
+                endedAt: session.endedAt,
+                status: session.status,
+                transcripts: session.transcripts.map((t) => ({
+                    id: t.id,
+                    speakerName: t.speakerName,
+                    speakerType: t.speakerType,
+                    text: t.text,
+                    createdAt: t.createdAt,
+                })),
+                metrics: {
+                    wordCount: session.analytics?.totalWords ?? 0,
+                    fillerCount: session.analytics?.fillerCount ?? 0,
+                    confidenceScore: session.analytics?.confidenceScore ?? 0,
+                    communicationScore: session.analytics?.communicationScore ?? 0,
+                    technicalScore: session.analytics?.technicalScore ?? 0,
+                    starUsage: computedStarUsage,
+                },
+                summary: session.summary
+                    ? {
+                        score: session.analytics?.technicalScore ?? 0,
+                        overview: session.summary.overview,
+                        strengths: session.summary.keyPoints ?? [],
+                        weaknesses: (session.summary.actionItems || []).filter((item) => item.toLowerCase().includes("avoid") || item.toLowerCase().includes("improve") || item.toLowerCase().includes("weakness")).slice(0, 3).length > 0
+                            ? (session.summary.actionItems || []).filter((item) => item.toLowerCase().includes("avoid") || item.toLowerCase().includes("improve") || item.toLowerCase().includes("weakness")).slice(0, 3)
+                            : (session.summary.actionItems || []).slice(0, 3),
+                        recommendations: session.summary.actionItems ?? [],
+                    }
+                    : null,
+            };
+        });
+        const quota = await getUserQuotaOverview(userId);
         return {
             success: true,
+            quota,
             global: {
                 averageConfidence,
                 averageFillers,

@@ -8,6 +8,7 @@ import Navbar from "./components/common/Navbar";
 import { useInterview } from "./features/interview/useInterview";
 import { useInterviewStore } from "./features/interview/store";
 import { useSessions } from "./features/interview/useSessions";
+import { getApiOrigin, getAuthHeaders } from "./lib/api/client";
 
 export default function Home() {
   const router = useRouter();
@@ -33,11 +34,10 @@ export default function Home() {
   useEffect(() => {
     async function checkAuth() {
       try {
-        const apiUrl =
-          process.env.NEXT_PUBLIC_API_URL?.replace(/\/api\/v1\/?$/, "") ||
-          "http://localhost:4000";
+        const apiUrl = getApiOrigin();
         const response = await fetch(`${apiUrl}/api/auth/me`, {
           credentials: "include",
+          headers: getAuthHeaders(),
         });
         if (!response.ok) {
           throw new Error("Unauthorized");
@@ -86,9 +86,22 @@ export default function Home() {
         <div className="bg-white rounded-3xl p-8 border border-stone-200/90 shadow-xs mb-8">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-6">
             <div>
-              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-stone-100 text-stone-700 text-xs font-medium mb-3">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                Audio & Screen Ready
+              <div className="flex flex-wrap items-center gap-2 mb-3">
+                <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-stone-100 text-stone-700 text-xs font-medium">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                  Audio & Screen Ready
+                </div>
+                {user?.quota && (
+                  <button
+                    onClick={() => router.push("/billing")}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-50 border border-amber-200/80 text-amber-900 text-xs font-medium hover:bg-amber-100 transition-colors cursor-pointer"
+                  >
+                    <span>
+                      {user.quota.isPremium ? "Premium" : "Free"}:{" "}
+                      {user.quota.sessionsUsed}/{user.quota.maxSessions} sessions
+                    </span>
+                  </button>
+                )}
               </div>
               <h1 className="text-3xl font-bold tracking-tight text-stone-900">
                 Good day, {firstName}

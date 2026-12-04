@@ -13,6 +13,18 @@ import {
 } from "lucide-react";
 import Navbar from "../components/common/Navbar";
 import { billingApi } from "../lib/api/endpoints";
+import { getApiOrigin, getAuthHeaders } from "../lib/api/client";
+
+type QuotaInfo = {
+  isPremium: boolean;
+  planTier: string;
+  sessionsUsed: number;
+  maxSessions: number;
+  remainingSessions: number;
+  maxDurationMinutes: number;
+  totalMinutes: number;
+  totalTokens: number;
+};
 
 type Plan = {
   id: string;
@@ -39,6 +51,7 @@ export default function BillingPage() {
   const [user, setUser] = useState<any>(null);
   const [plans, setPlans] = useState<Plan[]>([]);
   const [subscription, setSubscription] = useState<Subscription | null>(null);
+  const [usage, setUsage] = useState<QuotaInfo | null>(null);
   const [razorpayKeyId, setRazorpayKeyId] = useState<string | null>(null);
 
   const [loading, setLoading] = useState(true);
@@ -48,11 +61,10 @@ export default function BillingPage() {
   useEffect(() => {
     async function loadBillingData() {
       try {
-        const apiUrl =
-          process.env.NEXT_PUBLIC_API_URL?.replace(/\/api\/v1\/?$/, "") ||
-          "http://localhost:4000";
+        const apiUrl = getApiOrigin();
         const authResponse = await fetch(`${apiUrl}/api/auth/me`, {
           credentials: "include",
+          headers: getAuthHeaders(),
         });
         if (!authResponse.ok) {
           router.push("/login");
@@ -61,9 +73,21 @@ export default function BillingPage() {
         const authData = await authResponse.json();
         if (authData.success && authData.data) {
           setUser(authData.data);
+          if (authData.data.quota) {
+            setUsage(authData.data.quota);
+          }
         } else {
           router.push("/login");
           return;
+        }
+
+        try {
+          const usageRes = await billingApi.getUsage();
+          if (usageRes?.success && usageRes?.data) {
+            setUsage(usageRes.data);
+          }
+        } catch (err) {
+          console.error("Failed to load usage:", err);
         }
 
         try {
@@ -130,7 +154,7 @@ export default function BillingPage() {
         throw new Error(orderRes.message || "Failed to initiate payment order.");
       }
 
-      const { orderId, amount, currency } = orderRes.data;
+      const { razorpayOrderId, id, amount, currency } = orderRes.data;
 
       const options = {
         key: razorpayKeyId || "rzp_test_placeholder_key_id",
@@ -138,7 +162,7 @@ export default function BillingPage() {
         currency,
         name: "Ted Assistant",
         description: "Ted Premium Plan Subscription",
-        order_id: orderId,
+        order_id: razorpayOrderId || id,
         handler: async (response: any) => {
           try {
             setPaymentLoading(planId);
@@ -344,6 +368,43 @@ export default function BillingPage() {
                     {getDaysRemaining(subscription.expiresAt)} days
                   </span>
                 </div>
+              </div>
+            </div>
+          )}
+
+          {usage && (
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-5 pt-5 border-t border-stone-100">
+              <div className="p-3.5 rounded-2xl bg-stone-50 border border-stone-200/70">
+                <span className="text-[10px] text-stone-400 font-semibold uppercase block">
+                  Session Quota
+                </span>
+                <span className="text-sm font-bold text-stone-900">
+                  {usage.sessionsUsed} / {usage.maxSessions}
+                </span>
+              </div>
+              <div className="p-3.5 rounded-2xl bg-stone-50 border border-stone-200/70">
+                <span className="text-[10px] text-stone-400 font-semibold uppercase block">
+                  Max Session Length
+                </span>
+                <span className="text-sm font-bold text-stone-900">
+                  {usage.maxDurationMinutes} min
+                </span>
+              </div>
+              <div className="p-3.5 rounded-2xl bg-stone-50 border border-stone-200/70">
+                <span className="text-[10px] text-stone-400 font-semibold uppercase block">
+                  Minutes Recorded
+                </span>
+                <span className="text-sm font-bold text-stone-900">
+                  {usage.totalMinutes} min
+                </span>
+              </div>
+              <div className="p-3.5 rounded-2xl bg-stone-50 border border-stone-200/70">
+                <span className="text-[10px] text-stone-400 font-semibold uppercase block">
+                  AI Tokens Generated
+                </span>
+                <span className="text-sm font-bold text-stone-900">
+                  {usage.totalTokens.toLocaleString()}
+                </span>
               </div>
             </div>
           )}

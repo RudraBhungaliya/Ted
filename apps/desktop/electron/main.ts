@@ -1,6 +1,17 @@
-import { app, BrowserWindow, ipcMain, session, desktopCapturer } from "electron";
+import {
+  app,
+  BrowserWindow,
+  ipcMain,
+  session,
+  desktopCapturer,
+  globalShortcut,
+  shell,
+} from "electron";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { captureScreen } from "../src/capture/screen";
+import { extractScreenText } from "../src/capture/ocr";
+import { buildContext } from "../src/capture/context";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -64,8 +75,6 @@ function createOverlayWindow() {
 app.whenReady().then(() => {
   session.defaultSession.setPermissionRequestHandler(
     (_webContents, permission, callback) => {
-      console.log("Permission request:", permission);
-
       if (
         permission === "media" ||
         permission === "display-capture" ||
@@ -77,21 +86,41 @@ app.whenReady().then(() => {
       }
 
       callback(false);
-    }
+    },
   );
 
-  session.defaultSession.setDisplayMediaRequestHandler((_request, callback) => {
-    desktopCapturer.getSources({ types: ["screen"] }).then((sources) => {
-      const screenSource = sources[0];
-      if (screenSource) {
-        callback({ video: screenSource });
-      } else {
-        console.error("No screen capture sources found.");
-      }
-    }).catch((err) => {
-      console.error("Failed to get desktop sources:", err);
-    });
-  });
+  session.defaultSession.setDisplayMediaRequestHandler(
+    (request, callback) => {
+      desktopCapturer
+        .getSources({ types: ["screen", "window"] })
+        .then((sources) => {
+          const screenSource = sources[0];
+          if (!screenSource) {
+            console.error("No screen capture sources found.");
+            callback({});
+            return;
+          }
+
+          if (
+            request.audioRequested &&
+            (process.platform === "win32" || process.platform === "darwin")
+          ) {
+            try {
+              callback({ video: screenSource, audio: "loopback" } as any);
+              return;
+            } catch {
+              // Fallback to video-only if loopback is unsupported on OS version
+            }
+          }
+
+          callback({ video: screenSource });
+        })
+        .catch((err) => {
+          console.error("Failed to get desktop sources:", err);
+          callback({});
+        });
+    },
+  );
 
   ipcMain.handle("desktop:setClickThrough", (_event, enabled: boolean) => {
     overlayWindow?.setIgnoreMouseEvents(enabled, { forward: true });
@@ -127,8 +156,54 @@ app.whenReady().then(() => {
     }
   });
 
+  ipcMain.handle("desktop:captureScreenContext", async () => {
+    try {
+      const sources = await captureScreen();
+      const primary = sources[0];
+      if (!primary) return null;
+
+      const jpegBuffer = primary.thumbnail.toJPEG(75);
+      const imageDataUrl = `data:image/jpeg;base64,${jpegBuffer.toString("base64")}`;
+      const pngBuffer = primary.thumbnail.toPNG();
+      const rawText = await extractScreenText(pngBuffer);
+      const ctx = buildContext(rawText);
+
+      return {
+        imageDataUrl,
+        ocrText: ctx.text,
+        timestamp: ctx.timestamp,
+      };
+    } catch (err) {
+      console.error("[Desktop] captureScreenContext error:", err);
+      return null;
+    }
+  });
+
+  ipcMain.handle("desktop:navigateTo", async (_event, url: string) => {
+    if (typeof url === "string" && /^https?:\/\//i.test(url)) {
+      await shell.openExternal(url);
+    }
+  });
+
+  // Global shortcut: Cmd/Ctrl + Shift + T toggles the floating overlay
+  globalShortcut.register("CommandOrControl+Shift+T", () => {
+    if (!overlayWindow) {
+      createOverlayWindow();
+    }
+    if (overlayWindow?.isVisible()) {
+      overlayWindow.hide();
+    } else {
+      overlayWindow?.show();
+      overlayWindow?.focus();
+    }
+  });
+
   createMainWindow();
   createOverlayWindow();
+});
+
+app.on("will-quit", () => {
+  globalShortcut.unregisterAll();
 });
 
 app.on("window-all-closed", () => {

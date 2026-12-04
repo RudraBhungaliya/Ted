@@ -1,4 +1,10 @@
-import "dotenv/config";
+import dotenv from "dotenv";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+const __envDir = dirname(fileURLToPath(import.meta.url));
+// Works whether running from src/config/env.ts or dist/config/env.js or root cwd
+dotenv.config({ path: resolve(__envDir, "../../.env") });
+dotenv.config();
 import { z } from "zod";
 const envSchema = z.object({
     PORT: z.string().default("4000"),

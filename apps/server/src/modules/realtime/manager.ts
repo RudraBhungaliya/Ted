@@ -75,9 +75,11 @@ class RealtimeManager {
   createSession(
     sessionId: string,
     mode: "interview" | "meeting" = "interview",
+    userId?: string,
   ) {
     this.sessions.set(sessionId, {
       sessionId,
+      userId,
       turns: [],
       currentAiTokens: [],
       pendingUserText: "",
@@ -85,6 +87,7 @@ class RealtimeManager {
       connected: true,
       mode,
       screenContext: "",
+      micTriggersAi: false,
     });
   }
 
@@ -153,6 +156,7 @@ class RealtimeManager {
 
     this.sessions.set(sessionId, {
       sessionId,
+      userId: session.userId,
       turns,
       currentAiTokens: [],
       pendingUserText: "",
@@ -160,6 +164,7 @@ class RealtimeManager {
       connected: true,
       mode,
       screenContext: "",
+      micTriggersAi: false,
     });
 
     return true;
@@ -231,6 +236,16 @@ class RealtimeManager {
 
   getScreenContext(sessionId: string) {
     return this.sessions.get(sessionId)?.screenContext ?? "";
+  }
+
+  setMicTriggersAi(sessionId: string, enabled: boolean) {
+    const session = this.sessions.get(sessionId);
+    if (!session) return;
+    session.micTriggersAi = enabled;
+  }
+
+  getMicTriggersAi(sessionId: string): boolean {
+    return this.sessions.get(sessionId)?.micTriggersAi ?? false;
   }
 
   attachSocket(sessionId: string, socket: WebSocket) {

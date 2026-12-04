@@ -23,7 +23,7 @@ export function generateRefreshToken(
 ){
     return jwt.sign(
         payload,
-        process.env.JWT_SECRET!,
+        env.JWT_SECRET,
         {
             expiresIn : "30d",
         },

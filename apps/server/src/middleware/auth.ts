@@ -6,10 +6,11 @@ import { db } from "../db/client.js";
 import { verifyToken } from "../lib/jwt.js";
 import { ACCESS_COOKIE } from "../lib/cookies.js";
 import { UnauthorizedError } from "../utils/error.js";
+import { isSessionRevoked } from "../modules/auth/auth.session.js";
 
 export async function authMiddleware(
     request : FastifyRequest,
-    reply : FastifyReply, 
+    _reply : FastifyReply, 
 ) {
     let accessToken = request.cookies[ACCESS_COOKIE];
     if (!accessToken && request.headers.authorization) {
@@ -25,6 +26,11 @@ export async function authMiddleware(
 
     try {
         const payload = verifyToken(accessToken);
+
+        const revoked = await isSessionRevoked(payload.userId);
+        if (revoked) {
+            throw new UnauthorizedError("Unauthorized: Session signed out");
+        }
         
         const user = await db.user.findUnique({
             where: { id: payload.userId },
@@ -45,6 +51,9 @@ export async function authMiddleware(
             fullName: user.fullName || undefined,
         };
     } catch (err) {
+        if (err instanceof UnauthorizedError) {
+            throw err;
+        }
         throw new UnauthorizedError("Unauthorized: Invalid access token");
     }
 }

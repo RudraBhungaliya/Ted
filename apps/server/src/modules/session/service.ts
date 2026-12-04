@@ -140,6 +140,7 @@ function mapSessionTimeline(session: SessionWithChat) {
 import { billingRepository } from "../billing/billing.repository.js";
 import { SESSION_LIMITS } from "../../config/constants.js";
 import { BadRequestError } from "../../utils/error.js";
+import { incrementUsageStats } from "../usage/usage.service.js";
 
 export async function createSession(
   userId: string,
@@ -156,13 +157,13 @@ export async function createSession(
     const sessionCount = await db.session.count({
       where: {
         userId,
-        status: "COMPLETED",
+        status: { in: ["COMPLETED", "ACTIVE"] },
       },
     });
 
     if (sessionCount >= maxSessions) {
       throw new BadRequestError(
-        `Session limit reached. You have created ${sessionCount} of ${maxSessions} allowed sessions. Please upgrade your plan.`
+        `Session limit reached. You have used ${sessionCount} of ${maxSessions} allowed sessions. Please upgrade your plan.`,
       );
     }
 
@@ -172,6 +173,8 @@ export async function createSession(
         mode,
       },
     });
+
+    void incrementUsageStats(userId, { sessions: 1 });
 
     console.log("Session created:", session.id);
 
@@ -189,7 +192,19 @@ export async function endSession(sessionId: string) {
     },
   });
 
+  if (!existing) {
+    return null;
+  }
+
+  if (existing.status === "COMPLETED") {
+    return existing;
+  }
+
   const now = new Date();
+  const durationSeconds = Math.max(
+    0,
+    Math.floor((now.getTime() - existing.startedAt.getTime()) / 1000),
+  );
 
   const session = await db.session.update({
     where: {
@@ -198,16 +213,23 @@ export async function endSession(sessionId: string) {
     data: {
       endedAt: now,
       status: "COMPLETED",
-      durationSeconds: existing
-        ? Math.floor((now.getTime() - existing.startedAt.getTime()) / 1000)
-        : null,
+      durationSeconds,
     },
   });
+
+  const elapsedMinutes = Math.max(1, Math.round(durationSeconds / 60));
+  void incrementUsageStats(existing.userId, { minutes: elapsedMinutes });
 
   // Generate session summary asynchronously
   void generateSessionSummary(sessionId);
 
   return session;
+}
+
+export async function deleteSessionById(sessionId: string) {
+  return db.session.delete({
+    where: { id: sessionId },
+  });
 }
 
 export async function getSessionById(sessionId: string) {

@@ -18,6 +18,9 @@ export async function billingRoutes(fastify) {
     fastify.get("/subscription", {
         preHandler: authMiddleware,
     }, billingController.getSubscription.bind(billingController));
+    fastify.get("/usage", {
+        preHandler: authMiddleware,
+    }, billingController.getUsage.bind(billingController));
     fastify.get("/config", billingController.getConfig.bind(billingController));
     fastify.post("/order", {
         preHandler: authMiddleware,

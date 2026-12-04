@@ -8,6 +8,7 @@ export const REALTIME_EVENTS = {
     start: "session.start",
     end: "session.end",
     updateMode: "session.updateMode",
+    updateConfig: "session.updateConfig",
   },
   audio: {
     chunk: "audio.chunk",
@@ -22,6 +23,7 @@ export const REALTIME_EVENTS = {
     end: "ai.end",
     error: "ai.error",
     interrupt: "ai.interupt",
+    prompt: "ai.prompt",
   },
 } as const;
 

@@ -9,12 +9,15 @@ import {
   ListTodo,
   Copy,
   Check,
+  RefreshCw,
+  Download,
+  Trash2,
 } from "lucide-react";
 import Navbar from "../../components/common/Navbar";
+import { getApiOrigin, getAuthHeaders } from "../../lib/api/client";
+import { deleteSession, regenerateSessionSummary } from "../../lib/api/session";
 
-const API_URL =
-  process.env.NEXT_PUBLIC_API_URL?.replace(/\/api\/v1\/?$/, "") ||
-  "http://localhost:4000";
+const API_URL = getApiOrigin();
 
 type TimelineItem = {
   id: string;
@@ -73,13 +76,21 @@ export default function SessionPage() {
   const [session, setSession] = useState<SessionData | null>(null);
   const [loading, setLoading] = useState(true);
   const [copied, setCopied] = useState(false);
+  const [regenerating, setRegenerating] = useState(false);
+  const [deleting, setDeleting] = useState(false);
 
   useEffect(() => {
     async function loadSession() {
       try {
         const response = await fetch(`${API_URL}/api/session/${sessionId}`, {
           credentials: "include",
+          headers: getAuthHeaders(),
         });
+
+        if (response.status === 401) {
+          window.location.href = "/login";
+          return;
+        }
 
         if (!response.ok) {
           throw new Error("Failed to load session");
@@ -95,7 +106,7 @@ export default function SessionPage() {
     }
 
     if (sessionId) {
-      loadSession();
+      void loadSession();
     }
   }, [sessionId]);
 
@@ -107,6 +118,65 @@ export default function SessionPage() {
     navigator.clipboard.writeText(fullText);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
+  };
+
+  const handleExportMarkdown = () => {
+    if (!session) return;
+    const lines: string[] = [
+      `# ${session.title || (session.mode === "MEETING" ? "Meeting Notes" : "Interview Session")}`,
+      `- **Session ID**: ${session.id}`,
+      `- **Mode**: ${session.mode || "INTERVIEW"}`,
+      `- **Date**: ${session.startedAt ? new Date(session.startedAt).toLocaleString() : "Recent"}`,
+      "",
+    ];
+
+    if (session.summary) {
+      lines.push("## Summary", session.summary.overview || "", "");
+      if (session.summary.keyPoints?.length) {
+        lines.push("### Key Highlights", ...session.summary.keyPoints.map((p) => `- ${p}`), "");
+      }
+      if (session.summary.actionItems?.length) {
+        lines.push("### Action Items", ...session.summary.actionItems.map((a) => `- ${a}`), "");
+      }
+    }
+
+    lines.push("## Transcript");
+    (session.timeline || []).forEach((item) => {
+      lines.push(`**${item.speakerName}**: ${item.text}`, "");
+    });
+
+    const blob = new Blob([lines.join("\n")], { type: "text/markdown;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `ted-session-${session.id.slice(0, 8)}.md`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleRegenerateSummary = async () => {
+    if (regenerating) return;
+    setRegenerating(true);
+    try {
+      const updated = await regenerateSessionSummary(sessionId);
+      setSession(updated);
+    } catch (err) {
+      console.error("Failed to regenerate summary:", err);
+    } finally {
+      setRegenerating(false);
+    }
+  };
+
+  const handleDelete = async () => {
+    if (deleting) return;
+    setDeleting(true);
+    try {
+      await deleteSession(sessionId);
+      router.push("/history");
+    } catch (err) {
+      console.error("Failed to delete session:", err);
+      setDeleting(false);
+    }
   };
 
   if (loading) {
@@ -200,7 +270,24 @@ export default function SessionPage() {
               </p>
             </div>
 
-            <div className="flex items-center gap-2 self-start sm:self-auto">
+            <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+              <button
+                onClick={handleRegenerateSummary}
+                disabled={regenerating}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-stone-200 bg-white hover:bg-stone-50 text-stone-700 text-xs font-medium transition-colors shadow-2xs cursor-pointer disabled:opacity-50"
+                title="Refresh AI Summary & Analytics"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 text-stone-500 ${regenerating ? "animate-spin" : ""}`} />
+                <span>{regenerating ? "Refreshing..." : "Refresh Summary"}</span>
+              </button>
+              <button
+                onClick={handleExportMarkdown}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-stone-200 bg-white hover:bg-stone-50 text-stone-700 text-xs font-medium transition-colors shadow-2xs cursor-pointer"
+                title="Download Markdown Transcript"
+              >
+                <Download className="w-3.5 h-3.5 text-stone-500" />
+                <span>Export</span>
+              </button>
               <button
                 onClick={handleCopyTranscript}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-stone-200 bg-white hover:bg-stone-50 text-stone-700 text-xs font-medium transition-colors shadow-2xs cursor-pointer"
@@ -216,6 +303,14 @@ export default function SessionPage() {
                     <span>Copy Text</span>
                   </>
                 )}
+              </button>
+              <button
+                onClick={handleDelete}
+                disabled={deleting}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-medium transition-colors cursor-pointer disabled:opacity-50"
+                title="Delete session"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
               </button>
             </div>
           </div>

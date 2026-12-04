@@ -2,6 +2,7 @@ import { createUser, findUserByEmail, findUserByGoogleId, linkGoogleAccount, } f
 import { hashPassword, comparePassword, } from "../../lib/hash.js";
 import { generateAccessToken, generateRefreshToken, } from "../../lib/jwt.js";
 import { BadRequestError, UnauthorizedError, } from "../../utils/error.js";
+import { createSession } from "./auth.session.js";
 export async function signup(data) {
     const existingUser = await findUserByEmail(data.email);
     if (existingUser) {
@@ -13,6 +14,7 @@ export async function signup(data) {
         email: data.email,
         password: hashedPassword,
     });
+    await createSession(user.id);
     const accessToken = generateAccessToken({
         userId: user.id,
         email: user.email,
@@ -40,6 +42,7 @@ export async function login(data) {
     if (!validPassword) {
         throw new UnauthorizedError("Invalid email or password");
     }
+    await createSession(user.id);
     const accessToken = generateAccessToken({
         userId: user.id,
         email: user.email,
@@ -57,6 +60,7 @@ export async function login(data) {
 export async function loginOrSignupWithGoogle(profile) {
     let user = await findUserByGoogleId(profile.sub);
     if (user) {
+        await createSession(user.id);
         const accessToken = generateAccessToken({
             userId: user.id,
             email: user.email,
@@ -82,6 +86,7 @@ export async function loginOrSignupWithGoogle(profile) {
             googleId: profile.sub,
         });
     }
+    await createSession(user.id);
     const accessToken = generateAccessToken({
         userId: user.id,
         email: user.email,

@@ -22,7 +22,7 @@ export async function streamAiResponse(sessionId, turns) {
                 if (!receivedTokens) {
                     reject(new Error("AI response timed out. Please try again."));
                 }
-            }, 12000);
+            }, 25000);
         });
         await Promise.race([streamPromise, timeoutPromise]);
         await db.aiMessage.create({

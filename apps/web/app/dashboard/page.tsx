@@ -13,6 +13,7 @@ import {
   Calendar,
 } from "lucide-react";
 import Navbar from "../components/common/Navbar";
+import { getApiOrigin, getAuthHeaders } from "../lib/api/client";
 
 type MetricGroup = {
   confidenceScore: number;
@@ -48,9 +49,7 @@ type DashboardData = {
   sessions: SessionMetric[];
 };
 
-const API_URL =
-  process.env.NEXT_PUBLIC_API_URL?.replace(/\/api\/v1\/?$/, "") ||
-  "http://localhost:4000";
+const API_URL = getApiOrigin();
 
 export default function DashboardPage() {
   const [data, setData] = useState<DashboardData | null>(null);
@@ -62,7 +61,12 @@ export default function DashboardPage() {
       try {
         const response = await fetch(`${API_URL}/api/analytics/dashboard`, {
           credentials: "include",
+          headers: getAuthHeaders(),
         });
+        if (response.status === 401) {
+          window.location.href = "/login";
+          return;
+        }
         if (!response.ok) {
           throw new Error("Failed to load analytics dashboard.");
         }

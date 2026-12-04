@@ -20,6 +20,8 @@ import {
     UnauthorizedError,
 } from "../../utils/error.js";
 
+import { createSession } from "./auth.session.js";
+
 type SignupData = {
     name : string;
     email : string;
@@ -47,6 +49,8 @@ export async function signup(
         email : data.email,
         password : hashedPassword,
     });
+
+    await createSession(user.id);
 
     const accessToken = generateAccessToken({
         userId : user.id,
@@ -88,6 +92,8 @@ export async function login(
         throw new UnauthorizedError("Invalid email or password");
     }
 
+    await createSession(user.id);
+
     const accessToken = generateAccessToken({
         userId : user.id,
         email : user.email,
@@ -113,6 +119,8 @@ export async function loginOrSignupWithGoogle(profile: {
     let user = await findUserByGoogleId(profile.sub);
 
     if (user) {
+        await createSession(user.id);
+
         const accessToken = generateAccessToken({
             userId: user.id,
             email: user.email,
@@ -141,6 +149,8 @@ export async function loginOrSignupWithGoogle(profile: {
             googleId: profile.sub,
         });
     }
+
+    await createSession(user.id);
 
     const accessToken = generateAccessToken({
         userId: user.id,

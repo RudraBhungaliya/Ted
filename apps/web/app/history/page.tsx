@@ -2,15 +2,31 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { Search, Calendar, Clock, ArrowRight, Filter } from "lucide-react";
+import { Search, Calendar, Clock, ArrowRight, Trash2 } from "lucide-react";
 import Navbar from "../components/common/Navbar";
 import { useSessions } from "../features/interview/useSessions";
+import { deleteSession } from "../lib/api/session";
 
 export default function HistoryPage() {
   const router = useRouter();
-  const { groupedSessions, isLoading } = useSessions();
+  const { groupedSessions, isLoading, refetch } = useSessions();
   const [filterMode, setFilterMode] = useState<"ALL" | "INTERVIEW" | "MEETING">("ALL");
   const [searchQuery, setSearchQuery] = useState("");
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+
+  const handleDeleteSession = async (e: React.MouseEvent, id: string) => {
+    e.stopPropagation();
+    if (deletingId) return;
+    setDeletingId(id);
+    try {
+      await deleteSession(id);
+      await refetch();
+    } catch (err) {
+      console.error("Failed to delete session:", err);
+    } finally {
+      setDeletingId(null);
+    }
+  };
 
   const filteredGroups = groupedSessions
     .map((group) => {
@@ -168,6 +184,15 @@ export default function HistoryPage() {
                           <span className="px-2.5 py-1 rounded-md bg-stone-100 text-stone-700 font-mono border border-stone-200">
                             {session.duration || "0:00"}
                           </span>
+
+                          <button
+                            onClick={(e) => handleDeleteSession(e, session.id)}
+                            disabled={deletingId === session.id}
+                            className="w-7 h-7 rounded-full bg-stone-50 border border-stone-200 flex items-center justify-center text-stone-400 hover:text-rose-600 hover:bg-rose-50 hover:border-rose-200 transition-colors cursor-pointer disabled:opacity-40"
+                            title="Delete session"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
 
                           <div className="w-7 h-7 rounded-full bg-stone-50 border border-stone-200 flex items-center justify-center text-stone-400 group-hover:text-stone-900 group-hover:bg-stone-100 transition-colors">
                             <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform" />

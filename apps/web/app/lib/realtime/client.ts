@@ -21,6 +21,9 @@ export class RealtimeClient {
   private audioEngine = new AudioEngine();
   private sessionId: string | null = null;
   private streaming = false;
+  private manualDisconnect = false;
+  private reconnectAttempts = 0;
+  private maxReconnectAttempts = 5;
 
   async connect(
     sessionId: string,
@@ -32,10 +35,20 @@ export class RealtimeClient {
     onError?: ErrorHandler,
   ): Promise<void> {
     this.disconnect();
+    this.manualDisconnect = false;
     this.sessionId = sessionId;
 
     await new Promise<void>((resolve, reject) => {
-      const socket = new WebSocket(REALTIME_CONFIG.WS_URL);
+      let wsUrl = REALTIME_CONFIG.WS_URL;
+      if (typeof window !== "undefined") {
+        const token = localStorage.getItem("authToken");
+        if (token) {
+          const sep = wsUrl.includes("?") ? "&" : "?";
+          wsUrl = `${wsUrl}${sep}token=${encodeURIComponent(token)}`;
+        }
+      }
+
+      const socket = new WebSocket(wsUrl);
       this.socket = socket;
       socket.binaryType = "arraybuffer";
 
@@ -47,11 +60,11 @@ export class RealtimeClient {
       }, 8000);
 
       socket.onopen = () => {
-        const mode = useInterviewStore.getState().sessionMode;
+        const { sessionMode, micTriggersAi } = useInterviewStore.getState();
         socket.send(
           JSON.stringify({
             event: REALTIME_EVENTS.session.start,
-            payload: { sessionId, mode },
+            payload: { sessionId, mode: sessionMode, micTriggersAi },
           }),
         );
       };
@@ -124,9 +137,11 @@ export class RealtimeClient {
 
       socket.onclose = () => {
         onStatus?.("Disconnected");
-        onAiEnd();
+        if (useInterviewStore.getState().isAiResponding) {
+          onAiEnd();
+        }
 
-        if (this.sessionId && this.streaming) {
+        if (!this.manualDisconnect && this.sessionId && this.streaming) {
           console.warn("WebSocket closed unexpectedly. Triggering reconnect...");
           this.reconnect(
             onTranscript,
@@ -134,15 +149,12 @@ export class RealtimeClient {
             onAiStart,
             onAiEnd,
             onStatus,
-            onError
+            onError,
           );
         }
       };
     });
   }
-
-  private reconnectAttempts = 0;
-  private maxReconnectAttempts = 5;
 
   private reconnect(
     onTranscript: TranscriptHandler,
@@ -155,19 +167,18 @@ export class RealtimeClient {
     if (this.reconnectAttempts >= this.maxReconnectAttempts) {
       console.error("Max reconnect attempts reached. Stopping session.");
       onStatus?.("Error");
-      onError?.("Connection lost. Please refresh or restart interview.");
+      onError?.("Connection lost. Please restart your session.");
       this.disconnect();
       return;
     }
 
     this.reconnectAttempts++;
     const delay = Math.min(1000 * Math.pow(2, this.reconnectAttempts), 10000);
-    console.log(`Reconnecting in ${delay}ms... (Attempt ${this.reconnectAttempts}/${this.maxReconnectAttempts})`);
     onStatus?.("Reconnecting");
 
     setTimeout(async () => {
       try {
-        if (!this.sessionId) return;
+        if (!this.sessionId || this.manualDisconnect) return;
         await this.connect(
           this.sessionId,
           onTranscript,
@@ -175,36 +186,45 @@ export class RealtimeClient {
           onAiStart,
           onAiEnd,
           onStatus,
-          onError
+          onError,
         );
         this.reconnectAttempts = 0;
         await this.startStreaming();
-        console.log("Successfully reconnected and resumed streaming!");
       } catch (err) {
         console.error("Reconnection attempt failed:", err);
-        this.reconnect(onTranscript, onAiToken, onAiStart, onAiEnd, onStatus, onError);
+        this.reconnect(
+          onTranscript,
+          onAiToken,
+          onAiStart,
+          onAiEnd,
+          onStatus,
+          onError,
+        );
       }
     }, delay);
   }
 
-  async startStreaming(): Promise<void> {
+  async startStreaming(): Promise<{ hasSystemAudio: boolean }> {
     if (!this.socket || this.socket.readyState !== WebSocket.OPEN) {
       throw new Error("Realtime socket is not connected.");
     }
 
     if (this.streaming) {
-      return;
+      return { hasSystemAudio: useInterviewStore.getState().hasSystemAudio };
     }
 
     this.streaming = true;
 
-    await this.audioEngine.start((chunk) => {
+    const result = await this.audioEngine.start((chunk) => {
       if (!this.socket || this.socket.readyState !== WebSocket.OPEN) {
         return;
       }
 
       this.socket.send(chunk.buffer as ArrayBuffer);
     });
+
+    useInterviewStore.getState().setHasSystemAudio(result.hasSystemAudio);
+    return result;
   }
 
   stopStreaming(): void {
@@ -217,6 +237,7 @@ export class RealtimeClient {
   }
 
   disconnect(): void {
+    this.manualDisconnect = true;
     this.stopStreaming();
 
     if (this.socket && this.sessionId) {
@@ -247,12 +268,43 @@ export class RealtimeClient {
               sessionId: this.sessionId,
               mode,
             },
-          })
+          }),
         );
-        console.log("WebSocket sent mode update:", mode);
       } catch (err) {
         console.error("Failed to send mode update", err);
       }
+    }
+  }
+
+  updateConfig(config: { micTriggersAi: boolean }): void {
+    if (this.socket && this.socket.readyState === WebSocket.OPEN && this.sessionId) {
+      try {
+        this.socket.send(
+          JSON.stringify({
+            event: REALTIME_EVENTS.session.updateConfig,
+            payload: {
+              sessionId: this.sessionId,
+              ...config,
+            },
+          }),
+        );
+      } catch (err) {
+        console.error("Failed to send config update", err);
+      }
+    }
+  }
+
+  sendManualPrompt(text: string): void {
+    if (this.socket && this.socket.readyState === WebSocket.OPEN && this.sessionId) {
+      this.socket.send(
+        JSON.stringify({
+          event: REALTIME_EVENTS.ai.prompt,
+          payload: {
+            sessionId: this.sessionId,
+            text,
+          },
+        }),
+      );
     }
   }
 }

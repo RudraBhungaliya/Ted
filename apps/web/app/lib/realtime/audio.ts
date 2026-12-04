@@ -10,6 +10,7 @@ export class AudioEngine {
   private processor: ScriptProcessorNode | null = null;
   private micSource: MediaStreamAudioSourceNode | null = null;
   private screenSource: MediaStreamAudioSourceNode | null = null;
+  private silenceSource: AudioBufferSourceNode | null = null;
   private merger: ChannelMergerNode | null = null;
   private micStream: MediaStream | null = null;
   private screenStream: MediaStream | null = null;
@@ -23,8 +24,9 @@ export class AudioEngine {
     return Math.sqrt(sum / buf.length);
   }
 
-  async start(onChunk: (audio: Uint8Array) => void): Promise<void> {
-    // --- Mic stream (channel 0): captured for your speech tracking only ---
+  async start(
+    onChunk: (audio: Uint8Array) => void,
+  ): Promise<{ hasSystemAudio: boolean }> {
     const micStream = await navigator.mediaDevices.getUserMedia({
       audio: {
         echoCancellation: true,
@@ -34,23 +36,13 @@ export class AudioEngine {
     });
     this.micStream = micStream;
 
-    // --- Screen/system audio stream (channel 1): this is what the interviewer says ---
     let screenStream: MediaStream | null = null;
     try {
       screenStream = await acquireScreenShareStream(true);
       const audioTracks = screenStream.getAudioTracks();
-      const videoTracks = screenStream.getVideoTracks();
       console.log("[AudioEngine] Screen audio tracks:", audioTracks.length);
-      console.log("[AudioEngine] Screen video tracks:", videoTracks.length);
-
-      if (audioTracks.length === 0) {
-        console.warn(
-          "[AudioEngine] No system audio tracks found. " +
-          "Make sure to check 'Share system audio' when sharing your screen/tab.",
-        );
-      }
     } catch (err) {
-      console.warn("[AudioEngine] Screen stream acquisition failed:", err);
+      console.warn("[AudioEngine] Screen stream acquisition skipped or declined:", err);
     }
     this.screenStream = screenStream;
 
@@ -58,33 +50,30 @@ export class AudioEngine {
     await this.audioContext.resume();
 
     const inputSampleRate = this.audioContext.sampleRate;
-
-    // Build a 2-channel merger:
-    //   Left  (index 0) = mic       → deepgram channel 0 → tracked as YOU, never triggers AI
-    //   Right (index 1) = system    → deepgram channel 1 → tracked as INTERVIEWER, triggers AI
     this.merger = this.audioContext.createChannelMerger(2);
 
-    // Channel 0: mic
     this.micSource = this.audioContext.createMediaStreamSource(micStream);
     this.micSource.connect(this.merger, 0, 0);
 
-    // Channel 1: system/screen audio
-    if (screenStream && screenStream.getAudioTracks().length > 0) {
+    const hasSystemAudio = Boolean(
+      screenStream && screenStream.getAudioTracks().length > 0,
+    );
+
+    if (hasSystemAudio && screenStream) {
       this.screenSource = this.audioContext.createMediaStreamSource(screenStream);
       this.screenSource.connect(this.merger, 0, 1);
       console.log("[AudioEngine] System audio connected to channel 1.");
     } else {
-      // Feed silence into channel 1 so the buffer shape stays consistent
       const silenceBuffer = this.audioContext.createBuffer(1, 1, inputSampleRate);
       const silenceSource = this.audioContext.createBufferSource();
       silenceSource.buffer = silenceBuffer;
       silenceSource.loop = true;
       silenceSource.start();
       silenceSource.connect(this.merger, 0, 1);
+      this.silenceSource = silenceSource;
       console.warn("[AudioEngine] Channel 1 filled with silence — no system audio available.");
     }
 
-    // ScriptProcessor reads 2 input channels, outputs 2 (we discard output via silent gain)
     this.processor = this.audioContext.createScriptProcessor(4096, 2, 2);
 
     this.silentGain = this.audioContext.createGain();
@@ -95,19 +84,25 @@ export class AudioEngine {
     this.silentGain.connect(this.audioContext.destination);
 
     this.processor.onaudioprocess = (event: AudioProcessingEvent) => {
-      // Channel 0 = mic (you), Channel 1 = system audio (interviewer)
       const micChannel = event.inputBuffer.getChannelData(0);
       const systemChannel =
         event.inputBuffer.numberOfChannels > 1
           ? event.inputBuffer.getChannelData(1)
-          : new Float32Array(micChannel.length); // silence fallback
+          : new Float32Array(micChannel.length);
 
-      const downsampledMic = this.downsample(micChannel, inputSampleRate, TARGET_SAMPLE_RATE);
-      const downsampledSystem = this.downsample(systemChannel, inputSampleRate, TARGET_SAMPLE_RATE);
+      const downsampledMic = this.downsample(
+        micChannel,
+        inputSampleRate,
+        TARGET_SAMPLE_RATE,
+      );
+      const downsampledSystem = this.downsample(
+        systemChannel,
+        inputSampleRate,
+        TARGET_SAMPLE_RATE,
+      );
 
-      // ── DIAGNOSTIC: log signal energy every ~1s to confirm both channels carry real audio ──
       this.logCounter++;
-      if (this.logCounter % 12 === 0) { // ~every 1s at 4096-sample buffers @ ~48kHz
+      if (this.logCounter % 16 === 0) {
         const micEnergy = this.rms(downsampledMic);
         const sysEnergy = this.rms(downsampledSystem);
         console.log(
@@ -115,17 +110,21 @@ export class AudioEngine {
         );
       }
 
-      // Interleave: mic(L) + system(R) → deepgram multichannel linear16
       const interleaved = this.interleave(downsampledMic, downsampledSystem);
-
       onChunk(new Uint8Array(this.float32ToPCM16(interleaved)));
     };
+
+    return { hasSystemAudio };
   }
 
   stop(): void {
     this.processor?.disconnect();
     this.micSource?.disconnect();
     this.screenSource?.disconnect();
+    try {
+      this.silenceSource?.stop();
+    } catch {}
+    this.silenceSource?.disconnect();
     this.merger?.disconnect();
     this.silentGain?.disconnect();
 
@@ -137,6 +136,7 @@ export class AudioEngine {
     this.processor = null;
     this.micSource = null;
     this.screenSource = null;
+    this.silenceSource = null;
     this.merger = null;
     this.silentGain = null;
     this.micStream = null;
@@ -157,7 +157,11 @@ export class AudioEngine {
     return result;
   }
 
-  private downsample(input: Float32Array, inputRate: number, outputRate: number): Float32Array {
+  private downsample(
+    input: Float32Array,
+    inputRate: number,
+    outputRate: number,
+  ): Float32Array {
     if (inputRate === outputRate) return input;
     const ratio = inputRate / outputRate;
     const outputLength = Math.floor(input.length / ratio);

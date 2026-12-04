@@ -21,11 +21,13 @@ export const REALTIME_EVENTS = {
         error: "ai.error",
         interrupt: "ai.interupt",
         token: "ai.token",
+        prompt: "ai.prompt",
     },
     session: {
         start: "session.start",
         end: "session.end",
         sync: "session.sync",
         updateMode: "session.updateMode",
+        updateConfig: "session.updateConfig",
     },
 };

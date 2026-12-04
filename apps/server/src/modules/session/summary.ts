@@ -1,6 +1,7 @@
 import { GoogleGenAI } from "@google/genai";
 import { env } from "../../config/env.js";
 import { db } from "../../db/client.js";
+import { generateGrokJson } from "../ai/providers/grok.js";
 
 const ai = new GoogleGenAI({ apiKey: env.GEMINI_API_KEY || "dummy_gemini_key" });
 
@@ -198,23 +199,45 @@ Provide the response in the following JSON format:
 Return ONLY valid JSON.
 `;
 
-    // 4. Request JSON from Gemini
-    const response = await ai.models.generateContent({
-      model: "gemini-2.5-flash",
-      contents: prompt,
-      config: {
-        responseMimeType: "application/json",
-      },
-    });
+    // 4. Request JSON from Gemini (with automatic xAI Grok fallback)
+    let contentText: string | undefined;
 
-    const contentText = response.text;
+    if (env.GEMINI_API_KEY) {
+      try {
+        const response = await ai.models.generateContent({
+          model: "gemini-2.5-flash",
+          contents: prompt,
+          config: {
+            thinkingConfig: { thinkingBudget: 0 },
+            responseMimeType: "application/json",
+          },
+        });
+        contentText = response.text;
+      } catch (geminiErr) {
+        console.warn(
+          "[Summary] Gemini summary failed, attempting Grok fallback:",
+          geminiErr instanceof Error ? geminiErr.message : geminiErr,
+        );
+      }
+    }
+
+    if (!contentText && env.XAI_API_KEY) {
+      contentText = await generateGrokJson(prompt);
+    }
+
     if (!contentText) {
       throw new Error(
-        "Received empty response from Gemini API for summary generation.",
+        "Received empty response from AI providers for summary generation.",
       );
     }
 
-    const json = JSON.parse(contentText) as {
+    const cleanedJson = contentText
+      .replace(/^```json\s*/i, "")
+      .replace(/^```\s*/i, "")
+      .replace(/```$/i, "")
+      .trim();
+
+    const json = JSON.parse(cleanedJson) as {
       title?: string;
       overview: string;
       keyPoints: string[];

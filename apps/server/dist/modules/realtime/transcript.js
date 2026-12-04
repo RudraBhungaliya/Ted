@@ -1,17 +1,19 @@
 /**
- * transcript.ts  (apps/server/src/modules/realtime/transcript.ts)
+ * transcript.ts (apps/server/src/modules/realtime/transcript.ts)
  *
- * Key fix: after finalizeAiTurn(), save the AI reply to the `transcript` table
- * with speakerType "AI" so the session chat contains all 3 parties:
- *   PARTICIPANT (interviewer) → AI (ted's reply) → USER (what you actually said)
+ * Manages partial/final transcripts, screen context injection, debounced AI triggers,
+ * provider streaming + fallback, and DB persistence.
  */
 import { realtimeManager } from "./manager.js";
 import { REALTIME_EVENTS } from "./events.js";
-import { streamGeminiReply } from "../ai/providers/gemini.js";
+import { streamConversationalReply } from "../ai/providers/index.js";
 import { saveTranscript } from "../transcript/service.js";
+import { incrementUsageStats } from "../usage/usage.service.js";
 import { db } from "../../db/client.js";
-// ─── Partial transcript buffer (per session, per speaker) ───────────────────
+import { env } from "../../config/env.js";
 const partialBuffers = new Map();
+const speechFinalTimers = new Map();
+const QUESTION_COMMIT_DEBOUNCE_MS = Math.max(80, Number(env.AI_RESPONSE_DEBOUNCE_MS) || 150);
 export function emitPartialTranscript(sessionId, text, speakerName) {
     partialBuffers.set(`${sessionId}:${speakerName}`, text);
     const socket = realtimeManager.getSocket(sessionId);
@@ -29,7 +31,6 @@ export function emitPartialTranscript(sessionId, text, speakerName) {
         },
     }));
 }
-// ─── Emit any transcript event to the frontend ──────────────────────────────
 export function emitTranscriptEvent(sessionId, payload) {
     const socket = realtimeManager.getSocket(sessionId);
     if (!socket)
@@ -39,23 +40,13 @@ export function emitTranscriptEvent(sessionId, payload) {
         : REALTIME_EVENTS.transcript.partial;
     socket.send(JSON.stringify({ event, payload }));
 }
-// ─── Accumulate interviewer segments before committing ──────────────────────
 export function appendInterviewerSegment(sessionId, text) {
-    console.log("[QUESTION BUFFER +]", sessionId, text);
     realtimeManager.appendFinalSegment(sessionId, text);
 }
-// ─── Track what you (USER) said — stored for session history ────────────────
 export async function trackUserSpeech(sessionId, text) {
     realtimeManager.appendUserTurn(sessionId, text);
 }
-// ─── Speech final: commit pending interviewer text and kick off AI ───────────
-let speechFinalTimers = new Map();
-const QUESTION_COMMIT_DEBOUNCE_MS = 1200;
 export function emitSpeechFinal(sessionId) {
-    console.log("[EMIT SPEECH FINAL]", sessionId);
-    // Debounce shortened to 80ms — just a coalescing guard, not a deliberate
-    // wait. Deepgram's own endpointing (env.DEEPGRAM_ENDPOINTING_MS) already
-    // provides the real "stopped talking" delay.
     const existing = speechFinalTimers.get(sessionId);
     if (existing)
         clearTimeout(existing);
@@ -65,16 +56,29 @@ export function emitSpeechFinal(sessionId) {
     }, QUESTION_COMMIT_DEBOUNCE_MS);
     speechFinalTimers.set(sessionId, timer);
 }
-// ─── Core AI reply flow ──────────────────────────────────────────────────────
+export async function triggerManualAiPrompt(sessionId, promptText) {
+    const trimmed = promptText.trim();
+    if (!trimmed)
+        return;
+    await saveTranscript(sessionId, "Prompt", "PARTICIPANT", trimmed);
+    realtimeManager.appendFinalSegment(sessionId, trimmed);
+    emitTranscriptEvent(sessionId, {
+        sessionId,
+        text: trimmed,
+        speakerName: "Prompt",
+        speakerType: "PARTICIPANT",
+        isFinal: true,
+        triggerAi: true,
+    });
+    await triggerAiReply(sessionId);
+}
 async function triggerAiReply(sessionId) {
     if (realtimeManager.isAiStreaming(sessionId)) {
         console.log("[Transcript] AI already streaming for", sessionId, "— skipping.");
         return;
     }
     const question = realtimeManager.commitUserTurn(sessionId);
-    console.log("[QUESTION COMMITTED]", question);
     if (!question.trim()) {
-        console.log("[Transcript] No pending interviewer text to answer.");
         return;
     }
     const turns = realtimeManager.getTurns(sessionId);
@@ -83,47 +87,69 @@ async function triggerAiReply(sessionId) {
         return;
     const session = realtimeManager.getSession(sessionId);
     const mode = session?.mode === "meeting" ? "meeting" : "interview";
+    const screenContext = realtimeManager.getScreenContext(sessionId);
+    const turnsWithContext = screenContext.trim()
+        ? [
+            {
+                role: "system",
+                text: `Current screen context:\n${screenContext.trim()}`,
+                timestamp: Date.now(),
+            },
+            ...turns,
+        ]
+        : turns;
     realtimeManager.setAiStreaming(sessionId, true);
-    // Notify frontend: AI is starting
-    socket.send(JSON.stringify({ event: REALTIME_EVENTS.ai.start, payload: { sessionId } }));
+    socket.send(JSON.stringify({
+        event: REALTIME_EVENTS.ai.start,
+        payload: { sessionId },
+    }));
     try {
-        console.log("[STARTING GEMINI]", question);
-        // Stream tokens from Gemini
-        await streamGeminiReply(sessionId, question, turns, (token) => {
-            // 1. Accumulate in memory
+        const providerMeta = await streamConversationalReply(sessionId, question, turnsWithContext, (token) => {
             realtimeManager.appendAiToken(sessionId, token);
-            // 2. Stream token to frontend immediately
-            socket.send(JSON.stringify({
-                event: REALTIME_EVENTS.ai.token,
-                payload: { sessionId, token },
-            }));
+            if (socket.readyState === 1) {
+                socket.send(JSON.stringify({
+                    event: REALTIME_EVENTS.ai.token,
+                    payload: { sessionId, token },
+                }));
+            }
         }, mode);
-        console.log("[GEMINI FINISHED]");
-        // All tokens received — finalize the turn in memory
         const fullAiReply = realtimeManager.finalizeAiTurn(sessionId);
-        // ─── FIX: Save AI reply to DB so session chat has all 3 parties ───────
         if (fullAiReply.trim()) {
             await db.aiMessage.create({
                 data: {
                     sessionId,
-                    provider: "gemini",
-                    model: "gemini-2.5-flash",
+                    provider: providerMeta.provider,
+                    model: providerMeta.model,
                     text: fullAiReply,
                 },
             });
             await saveTranscript(sessionId, "Ted (AI)", "AI", fullAiReply);
+            if (session?.userId) {
+                const approxTokens = Math.max(1, Math.ceil((question.length + fullAiReply.length) / 4));
+                void incrementUsageStats(session.userId, { tokens: approxTokens });
+            }
         }
-        // ──────────────────────────────────────────────────────────────────────
-        // Notify frontend: AI done
-        socket.send(JSON.stringify({ event: REALTIME_EVENTS.ai.end, payload: { sessionId } }));
+        if (socket.readyState === 1) {
+            socket.send(JSON.stringify({
+                event: REALTIME_EVENTS.ai.end,
+                payload: { sessionId },
+            }));
+        }
     }
     catch (err) {
-        console.error("[Transcript] Gemini stream error:", err);
-        realtimeManager.finalizeAiTurn(sessionId); // clear tokens even on error
-        socket.send(JSON.stringify({
-            event: REALTIME_EVENTS.ai.error,
-            payload: { sessionId, message: "AI response failed. Please try again." },
-        }));
+        console.error("[Transcript] AI stream error:", err);
+        realtimeManager.finalizeAiTurn(sessionId);
+        if (socket.readyState === 1) {
+            socket.send(JSON.stringify({
+                event: REALTIME_EVENTS.ai.error,
+                payload: {
+                    sessionId,
+                    message: err instanceof Error && err.message
+                        ? err.message
+                        : "AI response failed. Please check your AI API keys.",
+                },
+            }));
+        }
     }
     finally {
         realtimeManager.setAiStreaming(sessionId, false);

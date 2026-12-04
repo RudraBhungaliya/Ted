@@ -1,6 +1,8 @@
 import { FastifyInstance } from "fastify";
 import { authMiddleware } from "../../middleware/auth.js";
 import { db } from "../../db/client.js";
+import { analyzeAnswer } from "./service.js";
+import { getUserQuotaOverview } from "../usage/usage.service.js";
 
 export async function analyticsRoutes(app: FastifyInstance) {
   app.get(
@@ -129,7 +131,19 @@ export async function analyticsRoutes(app: FastifyInstance) {
         },
       });
 
-      const sessionMetrics = sessions.map((session) => ({
+      const sessionMetrics = sessions.map((session) => {
+        const userTranscripts = session.transcripts.filter(
+          (t) => t.speakerType === "USER",
+        );
+        const starAnswers = userTranscripts.filter(
+          (t) => analyzeAnswer(t.text).usesStarFormat,
+        ).length;
+        const computedStarUsage =
+          userTranscripts.length > 0
+            ? Math.round((starAnswers / userTranscripts.length) * 100)
+            : (session.analytics?.communicationScore ?? 0);
+
+        return {
         id: session.id,
 
         title: session.title ?? `Session ${session.id.substring(0, 8)}`,
@@ -160,7 +174,7 @@ export async function analyticsRoutes(app: FastifyInstance) {
           confidenceScore: session.analytics?.confidenceScore ?? 0,
           communicationScore: session.analytics?.communicationScore ?? 0,
           technicalScore: session.analytics?.technicalScore ?? 0,
-          starUsage: session.analytics?.communicationScore ?? 0,
+          starUsage: computedStarUsage,
         },
 
         summary: session.summary
@@ -174,10 +188,15 @@ export async function analyticsRoutes(app: FastifyInstance) {
               recommendations: session.summary.actionItems ?? [],
             }
           : null,
-      }));
+      };
+      });
+
+      const quota = await getUserQuotaOverview(userId);
 
       return {
         success: true,
+
+        quota,
 
         global: {
           averageConfidence,

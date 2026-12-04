@@ -169,6 +169,13 @@ export class BillingService {
     razorpayPaymentId: string,
     razorpaySignature: string,
   ) {
+    const order =
+      await billingRepository.findOrderByRazorpayOrderId(razorpayOrderId);
+
+    if (!order || order.userId !== userId) {
+      throw new Error("Order not found for this user");
+    }
+
     const verified = verifyPaymentSignature(
       razorpayOrderId,
       razorpayPaymentId,

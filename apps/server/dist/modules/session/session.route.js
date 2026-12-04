@@ -1,12 +1,14 @@
 import { authMiddleware } from "../../middleware/auth.js";
-import { createSessionController, endSessionController, getSessionController, getUserSessionsController, getActiveSessionController, } from "./controller.js";
+import { db } from "../../db/client.js";
+import { createSessionController, endSessionController, getSessionController, getUserSessionsController, getActiveSessionController, deleteSessionController, regenerateSummaryController, } from "./controller.js";
 export async function sessionRoutes(app) {
     // 1. POST: /api/session/create
     app.post("/create", {
         preHandler: authMiddleware,
     }, async (request) => {
-        const { mode } = request.body;
-        const session = await createSessionController(request.user.userId, mode);
+        const { mode } = request.body ?? {};
+        const validMode = mode === "MEETING" ? "MEETING" : "INTERVIEW";
+        const session = await createSessionController(request.user.userId, validMode);
         return {
             success: true,
             session,
@@ -15,11 +17,28 @@ export async function sessionRoutes(app) {
     // 2. POST: /api/session/end/:sessionId
     app.post("/end/:sessionId", {
         preHandler: authMiddleware,
-    }, async (request) => {
+    }, async (request, reply) => {
         const { sessionId } = request.params;
-        await endSessionController(sessionId);
+        const existing = await db.session.findUnique({
+            where: { id: sessionId },
+            select: { userId: true },
+        });
+        if (!existing) {
+            return reply.status(404).send({
+                success: false,
+                message: "Session not found",
+            });
+        }
+        if (existing.userId !== request.user.userId) {
+            return reply.status(403).send({
+                success: false,
+                message: "Forbidden",
+            });
+        }
+        const session = await endSessionController(sessionId);
         return {
             success: true,
+            session,
         };
     });
     // 3. GET: /api/session/active
@@ -33,12 +52,10 @@ export async function sessionRoutes(app) {
         };
     });
     // 4. GET: /api/session/user/all
-    // CRITICAL FIX: Registered BEFORE parameterized routes so "user" isn't hijacked as an ID variable
     app.get("/user/all", {
         preHandler: authMiddleware,
     }, async (request, reply) => {
         try {
-            console.log("USER SYSTEM REGISTRY CONTEXT:", request.user);
             const sessions = await getUserSessionsController(request.user.userId);
             return {
                 success: true,
@@ -53,7 +70,60 @@ export async function sessionRoutes(app) {
             });
         }
     });
-    // 5. GET: /api/session/:sessionId
+    // 5. POST: /api/session/:sessionId/summary
+    app.post("/:sessionId/summary", {
+        preHandler: authMiddleware,
+    }, async (request, reply) => {
+        const { sessionId } = request.params;
+        const existing = await db.session.findUnique({
+            where: { id: sessionId },
+            select: { userId: true },
+        });
+        if (!existing) {
+            return reply.status(404).send({
+                success: false,
+                message: "Session not found",
+            });
+        }
+        if (existing.userId !== request.user.userId) {
+            return reply.status(403).send({
+                success: false,
+                message: "Forbidden",
+            });
+        }
+        const session = await regenerateSummaryController(sessionId);
+        return {
+            success: true,
+            session,
+        };
+    });
+    // 6. DELETE: /api/session/:sessionId
+    app.delete("/:sessionId", {
+        preHandler: authMiddleware,
+    }, async (request, reply) => {
+        const { sessionId } = request.params;
+        const existing = await db.session.findUnique({
+            where: { id: sessionId },
+            select: { userId: true },
+        });
+        if (!existing) {
+            return reply.status(404).send({
+                success: false,
+                message: "Session not found",
+            });
+        }
+        if (existing.userId !== request.user.userId) {
+            return reply.status(403).send({
+                success: false,
+                message: "Forbidden",
+            });
+        }
+        await deleteSessionController(sessionId);
+        return {
+            success: true,
+        };
+    });
+    // 7. GET: /api/session/:sessionId
     app.get("/:sessionId", {
         preHandler: authMiddleware,
     }, async (request, reply) => {

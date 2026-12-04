@@ -1,5 +1,26 @@
-// API client factory with centralized configuration
-const API_BASE_URL = `${process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000"}/api`;
+export function getApiOrigin(): string {
+  return (
+    process.env.NEXT_PUBLIC_API_URL?.replace(/\/api(\/v1)?\/?$/, "") ||
+    "http://localhost:4000"
+  );
+}
+
+export function getAuthHeaders(extra?: Record<string, string>): Record<string, string> {
+  const headers: Record<string, string> = {
+    ...(extra || {}),
+  };
+
+  if (typeof window !== "undefined") {
+    const token = localStorage.getItem("authToken");
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+  }
+
+  return headers;
+}
+
+const API_BASE_URL = `${getApiOrigin()}/api`;
 
 export class ApiClient {
   private baseUrl: string;
@@ -13,17 +34,10 @@ export class ApiClient {
     options: RequestInit = {}
   ): Promise<T> {
     const url = `${this.baseUrl}${endpoint}`;
-    
-    const headers: Record<string, string> = {
+    const headers = getAuthHeaders({
       "Content-Type": "application/json",
-      ...(options.headers as Record<string, string> || {}),
-    };
-
-    // Add auth token if available
-    const token = typeof window !== "undefined" ? localStorage.getItem("authToken") : null;
-    if (token) {
-      headers.Authorization = `Bearer ${token}`;
-    }
+      ...((options.headers as Record<string, string>) || {}),
+    });
 
     const response = await fetch(url, {
       ...options,
@@ -34,11 +48,11 @@ export class ApiClient {
     if (!response.ok) {
       let errorMessage = `API Error: ${response.statusText}`;
       try {
-        const errorData = await response.json() as any;
+        const errorData = (await response.json()) as { message?: string };
         if (errorData && errorData.message) {
           errorMessage = errorData.message;
         }
-      } catch (_) {}
+      } catch {}
       throw new Error(errorMessage);
     }
 

@@ -68,12 +68,18 @@ type InterviewState = {
   sessionMode: "interview" | "meeting";
   screenAssistEnabled: boolean;
   screenAnalysis: string;
+  hasSystemAudio: boolean;
+  micTriggersAi: boolean;
 
   start: (sessionId: string) => void;
 
   stop: () => void;
 
   setConnected: (connected: boolean) => void;
+
+  setHasSystemAudio: (hasSystemAudio: boolean) => void;
+
+  setMicTriggersAi: (enabled: boolean) => void;
 
   setPartialTranscript: (text: string) => void;
 
@@ -122,6 +128,8 @@ export const useInterviewStore = create<InterviewState>((set) => ({
   sessionMode: "interview",
   screenAssistEnabled: false,
   screenAnalysis: "",
+  hasSystemAudio: false,
+  micTriggersAi: false,
 
   start: (sessionId: string) =>
     set({
@@ -139,12 +147,23 @@ export const useInterviewStore = create<InterviewState>((set) => ({
     set({
       isRecording: false,
       isAiResponding: false,
+      hasSystemAudio: false,
       status: "Idle",
     }),
 
   setConnected: (connected: boolean) =>
     set({
       isConnected: connected,
+    }),
+
+  setHasSystemAudio: (hasSystemAudio: boolean) =>
+    set({
+      hasSystemAudio,
+    }),
+
+  setMicTriggersAi: (micTriggersAi: boolean) =>
+    set({
+      micTriggersAi,
     }),
 
   setPartialTranscript: (text) =>
@@ -298,6 +317,8 @@ if (typeof window !== "undefined") {
         sessionMode: state.sessionMode,
         screenAssistEnabled: state.screenAssistEnabled,
         screenAnalysis: state.screenAnalysis,
+        hasSystemAudio: state.hasSystemAudio,
+        micTriggersAi: state.micTriggersAi,
       },
     });
   });

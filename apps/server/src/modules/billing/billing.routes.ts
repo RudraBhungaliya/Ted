@@ -32,6 +32,14 @@ export async function billingRoutes(fastify: FastifyInstance) {
   );
 
   fastify.get(
+    "/usage",
+    {
+      preHandler: authMiddleware,
+    },
+    billingController.getUsage.bind(billingController),
+  );
+
+  fastify.get(
     "/config",
     billingController.getConfig.bind(billingController),
   );

@@ -4,7 +4,9 @@ import {
     getSessionById,
     getUserSessions,
     getActiveSessionByUserId,
+    deleteSessionById,
 } from "./service.js";
+import { generateSessionSummary } from "./summary.js";
 
 export async function createSessionController(
     userId : string,
@@ -46,4 +48,17 @@ export async function getActiveSessionController(
     return await getActiveSessionByUserId(
         userId,
     );
+}
+
+export async function deleteSessionController(
+    sessionId : string,
+){
+    return await deleteSessionById(sessionId);
+}
+
+export async function regenerateSummaryController(
+    sessionId : string,
+){
+    await generateSessionSummary(sessionId);
+    return await getSessionById(sessionId);
 }

@@ -6,7 +6,7 @@ export function generateAccessToken(payload) {
     });
 }
 export function generateRefreshToken(payload) {
-    return jwt.sign(payload, process.env.JWT_SECRET, {
+    return jwt.sign(payload, env.JWT_SECRET, {
         expiresIn: "30d",
     });
 }

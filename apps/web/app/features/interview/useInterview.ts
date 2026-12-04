@@ -1,10 +1,9 @@
 import { RealtimeClient } from "../../lib/realtime/client";
 import { useInterviewStore } from "./store";
 import { getSession } from "../../lib/api/session";
+import { getApiOrigin, getAuthHeaders } from "../../lib/api/client";
 
-const API_URL =
-  process.env.NEXT_PUBLIC_API_URL?.replace(/\/api\/v1\/?$/, "") ||
-  "http://localhost:4000";
+const API_URL = getApiOrigin();
 
 let activeClient: RealtimeClient | null = null;
 
@@ -32,7 +31,9 @@ function handleTranscript(
     (meta?.speakerType === "USER"
       ? "You"
       : meta?.speakerType === "PARTICIPANT"
-        ? (mode === "meeting" ? "Meeting Participant" : "Speaker")
+        ? mode === "meeting"
+          ? "Meeting Participant"
+          : "Speaker"
         : "Unknown");
 
   if (!isFinal) {
@@ -68,13 +69,14 @@ function connectHandlers() {
     },
     onAiEnd: () => {
       useInterviewStore.getState().setAiResponding(false);
-      const finalResponse = useInterviewStore.getState().aiResponse;
+      const finalResponse = useInterviewStore.getState().aiResponse.trim();
       if (finalResponse) {
         useInterviewStore.getState().addTranscriptTurn({
           role: "ai",
           speakerName: "TED (AI)",
           text: finalResponse,
         });
+        useInterviewStore.getState().clearAiResponse();
       }
     },
     onStatus: (status: string) => {
@@ -96,7 +98,7 @@ async function startInterview() {
     const response = await fetch(`${API_URL}/api/session/create`, {
       method: "POST",
       credentials: "include",
-      headers: { "Content-Type": "application/json" },
+      headers: getAuthHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify({
         mode: currentMode === "meeting" ? "MEETING" : "INTERVIEW",
       }),
@@ -109,7 +111,7 @@ async function startInterview() {
         if (errJson && errJson.message) {
           errorMessage = errJson.message;
         }
-      } catch (e) {}
+      } catch {}
       throw new Error(errorMessage);
     }
 
@@ -123,7 +125,6 @@ async function startInterview() {
     useInterviewStore.getState().clear();
     useInterviewStore.getState().start(realtimeSessionId);
 
-    // Load initial timeline history if it exists
     try {
       const sessionData = await getSession(realtimeSessionId);
       const mappedHistory = (sessionData.timeline || []).map((t: any) => ({
@@ -152,7 +153,12 @@ async function startInterview() {
     );
 
     useInterviewStore.getState().setConnected(true);
-    await client.startStreaming();
+    const audioResult = await client.startStreaming();
+    if (!audioResult.hasSystemAudio) {
+      // Automatically turn on Solo Mic Practice if no system audio was shared so solo users get immediate help
+      useInterviewStore.getState().setMicTriggersAi(true);
+      client.updateConfig({ micTriggersAi: true });
+    }
   } catch (err) {
     console.error("Interview start failed", err);
     useInterviewStore
@@ -167,6 +173,7 @@ async function startInterview() {
         await fetch(`${API_URL}/api/session/end/${sessionId}`, {
           method: "POST",
           credentials: "include",
+          headers: getAuthHeaders(),
         });
       } catch {}
     }
@@ -189,6 +196,7 @@ async function stopInterview() {
       await fetch(`${API_URL}/api/session/end/${sessionId}`, {
         method: "POST",
         credentials: "include",
+        headers: getAuthHeaders(),
       });
     } catch (err) {
       console.error("Failed to end session", err);
@@ -205,15 +213,30 @@ async function stopInterview() {
 
 export const useInterview = () => {
   const handleSetMode = (mode: "interview" | "meeting") => {
-    if (useInterviewStore.getState().isRecording) {
-      return;
-    }
     useInterviewStore.getState().setSessionMode(mode);
+    if (useInterviewStore.getState().isRecording && activeClient) {
+      activeClient.updateMode(mode);
+    }
+  };
+
+  const handleToggleMicTrigger = (enabled: boolean) => {
+    useInterviewStore.getState().setMicTriggersAi(enabled);
+    if (activeClient) {
+      activeClient.updateConfig({ micTriggersAi: enabled });
+    }
+  };
+
+  const handleSendPrompt = (text: string) => {
+    const trimmed = text.trim();
+    if (!trimmed || !activeClient) return;
+    activeClient.sendManualPrompt(trimmed);
   };
 
   return {
     handleStart: startInterview,
     handleStop: stopInterview,
     handleSetMode,
+    handleToggleMicTrigger,
+    handleSendPrompt,
   };
 };

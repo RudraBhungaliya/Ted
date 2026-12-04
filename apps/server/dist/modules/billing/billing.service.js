@@ -130,6 +130,10 @@ export class BillingService {
         });
     }
     async verifyPayment(userId, razorpayOrderId, razorpayPaymentId, razorpaySignature) {
+        const order = await billingRepository.findOrderByRazorpayOrderId(razorpayOrderId);
+        if (!order || order.userId !== userId) {
+            throw new Error("Order not found for this user");
+        }
         const verified = verifyPaymentSignature(razorpayOrderId, razorpayPaymentId, razorpaySignature);
         if (!verified) {
             throw new Error("Invalid payment signature");
