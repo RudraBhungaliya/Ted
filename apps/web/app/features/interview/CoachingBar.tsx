@@ -1,13 +1,16 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import {
+  FAST_PACE,
+  formatDuration,
+  LONG_ANSWER_SECONDS,
+  SLOW_PACE,
+} from "./speaking";
 import { useInterviewStore } from "./store";
 
 // Results arrive about once a second while someone speaks.
 const STILL_SPEAKING_MS = 2500;
-const LONG_ANSWER_SECONDS = 120;
-const SLOW_PACE = 110;
-const FAST_PACE = 170;
 const MANY_FILLERS = 5;
 
 function Metric({
@@ -53,7 +56,7 @@ export default function CoachingBar() {
   return (
     <div className="mt-2 flex flex-none items-center justify-center gap-3 text-[10px] tabular-nums text-stone-500">
       <Metric
-        value={`${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`}
+        value={formatDuration(seconds)}
         title="Length of your current answer. Aim for under 2 minutes."
         warn={seconds >= LONG_ANSWER_SECONDS}
       />

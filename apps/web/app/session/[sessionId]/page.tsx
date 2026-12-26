@@ -14,6 +14,10 @@ import {
   Download,
   Trash2,
 } from "lucide-react";
+import SpeakingReport, {
+  type PreviousSpeaking,
+  type SpeakingData,
+} from "../../features/session/SpeakingReport";
 import Navbar from "../../components/common/Navbar";
 import { getApiOrigin, getAuthHeaders } from "../../lib/api/client";
 import { deleteSession, regenerateSessionSummary } from "../../lib/api/session";
@@ -59,7 +63,8 @@ interface SessionData {
     recommendations?: string[];
     actionItems?: string[];
   };
-  analytics?: {
+  previousSpeaking?: PreviousSpeaking | null;
+  analytics?: SpeakingData & {
     confidenceScore?: number;
     fillerCount?: number;
     totalWords?: number;
@@ -355,6 +360,11 @@ export default function SessionPage() {
             </div>
           </div>
         </div>
+
+        <SpeakingReport
+          data={session.analytics}
+          previous={session.previousSpeaking}
+        />
 
         {/* Structured Summary Card (if available) */}
         {session.summary && (

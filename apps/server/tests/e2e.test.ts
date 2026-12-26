@@ -664,8 +664,37 @@ test("coaching: counts fillers and keeps them out of the transcript", async () =
   await until(() => client.of("coaching.update").length === 2);
   assert.equal(client.of("coaching.update")[1]!.payload.coaching.elapsedMs, 1000);
 
+  const report = async (sessionId: string) => {
+    let session: any;
+    // The summary is written last and must keep what was measured.
+    await until(async () => {
+      session = (await call(`/api/session/${sessionId}`, { token: user.token })).json.session;
+      return session.summary && session.analytics?.technicalScore != null;
+    });
+    return session;
+  };
   client.send("session.end");
   await until(() => client.closeCode !== null && mocks.deepgram.open.size === 0);
+  const first = await report(id);
+  assert.equal(first.analytics.speakingSeconds, 7);
+  assert.equal(first.analytics.wordsPerMinute, 69);
+  assert.equal(first.analytics.longestAnswerSeconds, 6);
+  assert.equal(first.analytics.fillerCount, 2);
+  assert.equal(first.previousSpeaking, null);
+
+  // The next session is compared with the first one.
+  const nextId = await createSession(user);
+  const next = await connect(user.token, nextId);
+  await until(() => mocks.deepgram.open.size === 1);
+  mocks.deepgram.say(0, "We split the database by customer first.", [{ start: 0, end: 6 }]);
+  await until(() => next.of("coaching.update").length === 1);
+  next.send("session.end");
+  await until(() => next.closeCode !== null && mocks.deepgram.open.size === 0);
+  const second = await report(nextId);
+  assert.equal(second.analytics.fillerCount, 0);
+  assert.equal(second.previousSpeaking.sessions, 1);
+  assert.equal(second.previousSpeaking.wordsPerMinute, 69);
+  assert.ok(Math.abs(second.previousSpeaking.fillersPerMinute - 2 / (7 / 60)) < 0.01);
 });
 
 test("realtime: rejects unauthenticated and foreign sockets", async () => {

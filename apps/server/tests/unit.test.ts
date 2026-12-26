@@ -25,7 +25,7 @@ const { buildGoalContext, selectRelevantText, splitIntoChunks } = await import(
 const { classifyQuestion } = await import("../src/modules/ai/question-type.js");
 const { buildSystemPrompt } = await import("../src/modules/ai/prompts.js");
 
-const { countFillers, removeHesitations, trackAnswer, trackInterviewerSpeech, clearCoaching } =
+const { countFillers, removeHesitations, trackAnswer, trackInterviewerSpeech, clearCoaching, getSpeakingTotals } =
   await import("../src/modules/realtime/coaching.js");
 
 const schema = z.object({ headline: z.string() });
@@ -348,5 +348,12 @@ test("coaching: tracks pace and length of one answer at a time", () => {
   trackInterviewerSpeech("s", "And how did you test it?");
   assert.equal(say(118_000, 4, 2).elapsedMs, 2000, "a question starts a new answer");
   assert.equal(say(140_000, 4, 2).elapsedMs, 2000, "so does a long silence");
+  assert.deepEqual(getSpeakingTotals("s"), {
+    speakingSeconds: 13,
+    wordsPerMinute: 138,
+    longestAnswerSeconds: 12,
+    fillerCount: 0,
+  });
   clearCoaching("s");
+  assert.equal(getSpeakingTotals("s"), null);
 });

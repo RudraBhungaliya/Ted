@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { db } from "../../db/client.js";
 import { generateAiJson } from "../ai/json.js";
+import { countFillers } from "../realtime/coaching.js";
 // Models sometimes answer "85/100", 85.5 or "high"; the database needs an int.
 const scoreSchema = z.preprocess((value) => {
     const score = typeof value === "string" ? parseFloat(value) : value;
@@ -87,15 +88,18 @@ export async function generateSessionSummary(sessionId) {
         const concatenatedUserText = userTranscripts.map((t) => t.text).join(" ");
         const words = concatenatedUserText.split(/\s+/).filter(Boolean);
         totalWords = words.length;
-        const fillerWords = [
-            "um", "uh", "like", "basically", "actually", "you know", "sort of", "kind of"
-        ];
-        const lower = concatenatedUserText.toLowerCase();
-        for (const filler of fillerWords) {
-            const matches = lower.match(new RegExp(`\\b${filler}\\b`, "g"));
-            fillerCount += matches?.length ?? 0;
-        }
-        confidenceScore = Math.max(0, Math.min(100, Math.round(100 - fillerCount * 4 - (totalWords < 20 ? 20 : 0))));
+        // Saved transcripts no longer contain "um" and "uh", so prefer the live
+        // count. Sessions without one only have the text.
+        const measured = await db.sessionAnalytics.findUnique({
+            where: { sessionId },
+        });
+        fillerCount =
+            measured?.speakingSeconds != null
+                ? measured.fillerCount
+                : countFillers(concatenatedUserText);
+        // 4 points per filler in 100 words, so long sessions are not punished.
+        const fillerPenalty = (fillerCount * 400) / Math.max(100, totalWords);
+        confidenceScore = Math.max(0, Math.min(100, Math.round(100 - fillerPenalty - (totalWords < 20 ? 20 : 0))));
         // 3. Format transcript
         const transcriptHistory = session.transcripts.map((t) => ({
             speakerName: t.speakerName,

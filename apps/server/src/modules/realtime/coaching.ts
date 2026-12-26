@@ -38,7 +38,20 @@ const HESITATION = /(^|\s)(?:u+m+|u+h+m*)(?:[,.…]+(?=\s|$)|(?=\s|$))/gi;
 const SOFT_FILLER =
   /(?:^|[,.?!] |\b(?:and|but|so|because) )(?:like|you know|i mean),/gi;
 
+/** What was measured over a whole session. */
+export type SpeakingTotals = {
+  speakingSeconds: number;
+  wordsPerMinute: number;
+  longestAnswerSeconds: number;
+  fillerCount: number;
+};
+
+type Totals = Pick<Answer, "speechMs" | "words" | "fillers"> & {
+  longestAnswerMs: number;
+};
+
 const answers = new Map<string, Answer>();
+const totals = new Map<string, Totals>();
 const interviewerSpoke = new Set<string>();
 
 function countWords(text: string) {
@@ -85,9 +98,25 @@ export function trackAnswer(
   answer.lastSpokenAt = now;
   // Interim results are repeated in the final one, so only count that.
   if (isFinal) {
-    answer.speechMs += spokenMs;
-    answer.words += countWords(removeHesitations(text));
-    answer.fillers += countFillers(text);
+    const total = totals.get(sessionId) ?? {
+      speechMs: 0,
+      words: 0,
+      fillers: 0,
+      longestAnswerMs: 0,
+    };
+    totals.set(sessionId, total);
+
+    const words = countWords(removeHesitations(text));
+    const fillers = countFillers(text);
+    for (const counter of [answer, total]) {
+      counter.speechMs += spokenMs;
+      counter.words += words;
+      counter.fillers += fillers;
+    }
+    total.longestAnswerMs = Math.max(
+      total.longestAnswerMs,
+      now - answer.startedAt,
+    );
   }
 
   return {
@@ -100,7 +129,21 @@ export function trackAnswer(
   };
 }
 
+/** Null when there was too little speech to say anything about it. */
+export function getSpeakingTotals(sessionId: string): SpeakingTotals | null {
+  const total = totals.get(sessionId);
+  if (!total || total.speechMs < MIN_SPEECH_FOR_PACE_MS) return null;
+
+  return {
+    speakingSeconds: Math.round(total.speechMs / 1000),
+    wordsPerMinute: Math.round(total.words / (total.speechMs / 60_000)),
+    longestAnswerSeconds: Math.round(total.longestAnswerMs / 1000),
+    fillerCount: total.fillers,
+  };
+}
+
 export function clearCoaching(sessionId: string) {
+  totals.delete(sessionId);
   answers.delete(sessionId);
   interviewerSpoke.delete(sessionId);
 }

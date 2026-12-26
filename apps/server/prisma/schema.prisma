@@ -299,6 +299,13 @@ model SessionAnalytics {
 
   technicalScore Int?
 
+  /// Measured live from the microphone. Null when nothing was measured.
+  speakingSeconds Int?
+
+  wordsPerMinute Int?
+
+  longestAnswerSeconds Int?
+
   createdAt DateTime @default(now())
 
   session Session @relation(fields: [sessionId], references: [id], onDelete: Cascade)

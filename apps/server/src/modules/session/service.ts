@@ -3,6 +3,7 @@ import { lockUser } from "../../db/locks.js";
 import { BadRequestError } from "../../utils/error.js";
 import { billingRepository } from "../billing/billing.repository.js";
 import { getOwnedGoal } from "../goals/goal.service.js";
+import { getSpeakingTotals } from "../realtime/coaching.js";
 import { teardownRealtimeSession } from "../realtime/teardown.js";
 import {
   getMaxSessions,
@@ -188,6 +189,7 @@ export async function createSession(
  * timer can overlap, but usage and the summary are only recorded once.
  */
 export async function endSession(sessionId: string) {
+  const speaking = getSpeakingTotals(sessionId); // The teardown clears it
   teardownRealtimeSession(sessionId);
 
   const existing = await db.session.findUnique({
@@ -198,6 +200,14 @@ export async function endSession(sessionId: string) {
 
   if (!existing || existing.status === "COMPLETED") {
     return existing;
+  }
+
+  if (speaking) {
+    await db.sessionAnalytics.upsert({
+      where: { sessionId },
+      create: { sessionId, ...speaking },
+      update: speaking,
+    });
   }
 
   const now = new Date();
@@ -262,7 +272,43 @@ export async function getSessionById(sessionId: string) {
 
   return {
     ...session,
+    previousSpeaking: session.analytics?.speakingSeconds
+      ? await getPreviousSpeaking(session)
+      : null,
     timeline: mapSessionTimeline(session),
+  };
+}
+
+const COMPARED_SESSIONS = 5;
+
+/** Averages of the user's last sessions before this one, to show progress. */
+async function getPreviousSpeaking(session: {
+  userId: string;
+  startedAt: Date;
+}) {
+  const previous = await db.sessionAnalytics.findMany({
+    where: {
+      speakingSeconds: { gt: 0 },
+      session: { userId: session.userId, startedAt: { lt: session.startedAt } },
+    },
+    orderBy: { session: { startedAt: "desc" } },
+    take: COMPARED_SESSIONS,
+  });
+  if (previous.length === 0) return null;
+
+  const sum = (pick: (row: (typeof previous)[number]) => number | null) =>
+    previous.reduce((total, row) => total + (pick(row) ?? 0), 0);
+  const minutes = sum((row) => row.speakingSeconds) / 60;
+
+  return {
+    sessions: previous.length,
+    // Weighted by length, so a very short session does not distort it.
+    wordsPerMinute: Math.round(
+      sum((row) => (row.wordsPerMinute ?? 0) * (row.speakingSeconds ?? 0)) /
+        60 /
+        minutes,
+    ),
+    fillersPerMinute: sum((row) => row.fillerCount) / minutes,
   };
 }
 
