@@ -6,6 +6,7 @@ allowBuilds:
   '@prisma/engines': true
   bcrypt: true
   electron: true
+  electron-winstaller: false
   esbuild: true
   prisma: true
   protobufjs: false

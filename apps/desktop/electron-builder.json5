@@ -1,9 +1,9 @@
 // @see - https://www.electron.build/configuration/configuration
 {
   "$schema": "https://raw.githubusercontent.com/electron-userland/electron-builder/master/packages/app-builder-lib/scheme.json",
-  "appId": "YourAppID",
+  "appId": "com.ted.desktop",
   "asar": true,
-  "productName": "YourAppName",
+  "productName": "Ted",
   "directories": {
     "output": "release/${version}"
   },
@@ -11,10 +11,20 @@
     "dist",
     "dist-electron"
   ],
+  // Language data, so that OCR works without a download
+  "extraResources": [
+    "eng.traineddata"
+  ],
   "mac": {
     "target": [
       "dmg"
     ],
+    // macOS denies access without asking when one of these texts is missing
+    "extendInfo": {
+      "NSMicrophoneUsageDescription": "Ted transcribes your microphone during a session.",
+      "NSAudioCaptureUsageDescription": "Ted transcribes the audio of your meeting during a session.",
+      "NSScreenCaptureUsageDescription": "Ted reads your screen when you ask for screen context."
+    },
     "artifactName": "${productName}-Mac-${version}-Installer.${ext}"
   },
   "win": {

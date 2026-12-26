@@ -6,18 +6,38 @@ import {
   desktopCapturer,
   globalShortcut,
   shell,
+  systemPreferences,
 } from "electron";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { captureScreen } from "../src/capture/screen";
-import { extractScreenText } from "../src/capture/ocr";
-import { buildContext } from "../src/capture/context";
+import { captureScreenContext } from "../src/capture/capture";
+import { terminateOcrWorker } from "../src/capture/ocr";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
 let mainWindow: BrowserWindow | null = null;
 let overlayWindow: BrowserWindow | null = null;
+// Kept here so that a recreated overlay window gets the same setting.
+let isContentProtected = true;
+
 const WEB_APP_URL = process.env.WEB_URL || "http://localhost:3000";
+const OVERLAY_SHORTCUT = "CommandOrControl+Shift+T";
+const LOAD_RETRY_MS = 2000;
+
+/** Loads a page and keeps trying while the web app is not reachable yet. */
+function loadWithRetry(win: BrowserWindow, url: string) {
+  const load = () => {
+    if (win.isDestroyed()) return;
+    win.loadURL(url).catch((err) => {
+      if (win.isDestroyed()) return;
+      // ERR_ABORTED: the page was redirected or navigated elsewhere.
+      if (err?.code === "ERR_ABORTED") return;
+      console.warn(`[Desktop] Could not load ${url} (${err?.code}), retrying.`);
+      setTimeout(load, LOAD_RETRY_MS);
+    });
+  };
+  load();
+}
 
 function createMainWindow() {
   mainWindow = new BrowserWindow({
@@ -35,7 +55,7 @@ function createMainWindow() {
     },
   });
 
-  mainWindow.loadURL(WEB_APP_URL);
+  loadWithRetry(mainWindow, WEB_APP_URL);
 
   mainWindow.on("closed", () => {
     mainWindow = null;
@@ -43,8 +63,15 @@ function createMainWindow() {
   });
 }
 
-function createOverlayWindow() {
-  overlayWindow = new BrowserWindow({
+function setClickThrough(win: BrowserWindow, enabled: boolean) {
+  // Linux cannot forward mouse moves to a click-through window, so the overlay
+  // would never notice the pointer and stay unusable. Keep it clickable there.
+  if (process.platform === "linux") return;
+  win.setIgnoreMouseEvents(enabled, { forward: true });
+}
+
+function createOverlayWindow(): BrowserWindow {
+  const win = new BrowserWindow({
     width: 1400,
     height: 900,
     frame: false,
@@ -58,93 +85,143 @@ function createOverlayWindow() {
       preload: join(__dirname, "preload.mjs"),
       contextIsolation: true,
       nodeIntegration: false,
+      // The overlay records audio while other apps have the focus.
+      backgroundThrottling: false,
     },
   });
+  overlayWindow = win;
 
-  overlayWindow.setAlwaysOnTop(true, "screen-saver");
-  overlayWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
-  overlayWindow.setIgnoreMouseEvents(false, { forward: true });
+  win.setAlwaysOnTop(true, "screen-saver");
+  win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  win.setContentProtection(isContentProtected);
 
-  overlayWindow.loadURL(`${WEB_APP_URL}/overlay`);
+  // Start click-through: until the page runs, the window is an invisible sheet
+  // that would swallow every click. The page takes over from here.
+  setClickThrough(win, true);
+  win.webContents.on("render-process-gone", () => {
+    if (win.isDestroyed()) return;
+    setClickThrough(win, true);
+    loadWithRetry(win, `${WEB_APP_URL}/overlay`);
+  });
 
-  overlayWindow.on("closed", () => {
+  loadWithRetry(win, `${WEB_APP_URL}/overlay`);
+
+  win.on("closed", () => {
     overlayWindow = null;
   });
+  return win;
 }
 
-app.whenReady().then(() => {
+function showOverlay() {
+  const win = overlayWindow ?? createOverlayWindow();
+  win.show();
+  win.focus();
+}
+
+function toggleOverlay() {
+  if (overlayWindow?.isVisible()) overlayWindow.hide();
+  else showOverlay();
+}
+
+function isTedPage(url: string): boolean {
+  try {
+    return new URL(url).origin === new URL(WEB_APP_URL).origin;
+  } catch {
+    return false;
+  }
+}
+
+const ALLOWED_PERMISSIONS = new Set([
+  "media",
+  "display-capture",
+  "clipboard-read",
+  "clipboard-sanitized-write",
+]);
+
+function registerPermissionHandlers() {
   session.defaultSession.setPermissionRequestHandler(
-    (_webContents, permission, callback) => {
+    (webContents, permission, callback, details) => {
       if (
-        permission === "media" ||
-        permission === "display-capture" ||
-        permission === "clipboard-read" ||
-        permission === "clipboard-sanitized-write"
+        !ALLOWED_PERMISSIONS.has(permission) ||
+        !isTedPage(webContents.getURL())
       ) {
-        callback(true);
+        callback(false);
         return;
       }
 
-      callback(false);
+      const mediaTypes =
+        "mediaTypes" in details ? (details.mediaTypes ?? []) : [];
+      if (process.platform === "darwin" && mediaTypes.includes("audio")) {
+        // Shows the macOS prompt once. If denied, the page gets a regular
+        // NotAllowedError instead of a silent microphone.
+        systemPreferences
+          .askForMediaAccess("microphone")
+          .then(callback, () => callback(false));
+        return;
+      }
+
+      callback(true);
     },
   );
 
-  session.defaultSession.setDisplayMediaRequestHandler(
-    (request, callback) => {
-      desktopCapturer
-        .getSources({ types: ["screen", "window"] })
-        .then((sources) => {
-          const screenSource = sources[0];
-          if (!screenSource) {
-            console.error("No screen capture sources found.");
-            callback({});
+  session.defaultSession.setDisplayMediaRequestHandler((request, callback) => {
+    // Must be answered exactly once. An empty answer rejects the request in the
+    // page but also throws here, which is expected.
+    const deny = () => {
+      try {
+        callback({});
+      } catch {
+        // Expected, see above
+      }
+    };
+
+    desktopCapturer
+      .getSources({ types: ["screen"], thumbnailSize: { width: 0, height: 0 } })
+      .then(
+        ([screen]) => {
+          if (!screen) {
+            console.error("[Desktop] No screen available to capture.");
+            deny();
             return;
           }
 
-          if (
-            request.audioRequested &&
-            (process.platform === "win32" || process.platform === "darwin")
-          ) {
-            try {
-              callback({ video: screenSource, audio: "loopback" } as any);
-              return;
-            } catch {
-              // Fallback to video-only if loopback is unsupported on OS version
-            }
-          }
+          const supportsLoopback =
+            process.platform === "win32" || process.platform === "darwin";
+          callback(
+            request.audioRequested && supportsLoopback
+              ? { video: screen, audio: "loopback" }
+              : { video: screen },
+          );
+        },
+        (err) => {
+          // Screen recording permission missing
+          console.error("[Desktop] Screen capture unavailable:", err?.message);
+          deny();
+        },
+      )
+      .catch((err) => {
+        console.error("[Desktop] Display capture failed:", err?.message);
+      });
+  });
+}
 
-          callback({ video: screenSource });
-        })
-        .catch((err) => {
-          console.error("Failed to get desktop sources:", err);
-          callback({});
-        });
-    },
-  );
-
+function registerIpcHandlers() {
   ipcMain.handle("desktop:setClickThrough", (_event, enabled: boolean) => {
-    overlayWindow?.setIgnoreMouseEvents(enabled, { forward: true });
+    if (overlayWindow) setClickThrough(overlayWindow, Boolean(enabled));
   });
 
   ipcMain.handle("desktop:setAlwaysOnTop", (_event, enabled: boolean) => {
-    overlayWindow?.setAlwaysOnTop(enabled, "screen-saver");
+    overlayWindow?.setAlwaysOnTop(Boolean(enabled), "screen-saver");
   });
 
   ipcMain.handle("desktop:setContentProtection", (_event, enabled: boolean) => {
-    if (overlayWindow && !overlayWindow.isDestroyed()) {
-      overlayWindow.setContentProtection(enabled);
-    }
+    isContentProtected = Boolean(enabled);
+    overlayWindow?.setContentProtection(isContentProtected);
   });
 
   ipcMain.handle("desktop:showOverlay", () => {
-    if (mainWindow) {
-      mainWindow.minimize();
-    }
-    if (!overlayWindow) {
-      createOverlayWindow();
-    }
-    overlayWindow?.show();
-    overlayWindow?.focus();
+    mainWindow?.minimize();
+    showOverlay();
   });
 
   ipcMain.handle("desktop:stopSession", (_event, sessionId?: string) => {
@@ -156,64 +233,52 @@ app.whenReady().then(() => {
     }
   });
 
-  ipcMain.handle("desktop:captureScreenContext", async () => {
-    try {
-      const sources = await captureScreen();
-      const primary = sources[0];
-      if (!primary) return null;
-
-      const jpegBuffer = primary.thumbnail.toJPEG(75);
-      const imageDataUrl = `data:image/jpeg;base64,${jpegBuffer.toString("base64")}`;
-      const pngBuffer = primary.thumbnail.toPNG();
-      const rawText = await extractScreenText(pngBuffer);
-      const ctx = buildContext(rawText);
-
-      return {
-        imageDataUrl,
-        ocrText: ctx.text,
-        timestamp: ctx.timestamp,
-      };
-    } catch (err) {
-      console.error("[Desktop] captureScreenContext error:", err);
-      return null;
-    }
-  });
+  ipcMain.handle("desktop:captureScreenContext", () => captureScreenContext());
 
   ipcMain.handle("desktop:navigateTo", async (_event, url: string) => {
     if (typeof url === "string" && /^https?:\/\//i.test(url)) {
       await shell.openExternal(url);
     }
   });
+}
 
-  // Global shortcut: Cmd/Ctrl + Shift + T toggles the floating overlay
-  globalShortcut.register("CommandOrControl+Shift+T", () => {
-    if (!overlayWindow) {
-      createOverlayWindow();
-    }
-    if (overlayWindow?.isVisible()) {
-      overlayWindow.hide();
-    } else {
-      overlayWindow?.show();
-      overlayWindow?.focus();
-    }
+// A second instance could not register the shortcut and would add a second
+// overlay on top of the first, so hand over to the running one.
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.on("second-instance", () => {
+    mainWindow?.restore();
+    mainWindow?.focus();
   });
 
-  createMainWindow();
-  createOverlayWindow();
-});
+  void app.whenReady().then(() => {
+    registerPermissionHandlers();
+    registerIpcHandlers();
+
+    if (!globalShortcut.register(OVERLAY_SHORTCUT, toggleOverlay)) {
+      console.warn(
+        `[Desktop] ${OVERLAY_SHORTCUT} is already used by another app. Open the overlay from the main window instead.`,
+      );
+    }
+
+    createMainWindow();
+    createOverlayWindow();
+
+    app.on("activate", () => {
+      if (!mainWindow) createMainWindow();
+    });
+  });
+}
 
 app.on("will-quit", () => {
-  globalShortcut.unregisterAll();
+  // Only valid once the app is ready; a second instance quits before that.
+  if (app.isReady()) globalShortcut.unregisterAll();
+  void terminateOcrWorker();
 });
 
 app.on("window-all-closed", () => {
   if (process.platform !== "darwin") {
     app.quit();
-  }
-});
-
-app.on("activate", () => {
-  if (!mainWindow) {
-    createMainWindow();
   }
 });

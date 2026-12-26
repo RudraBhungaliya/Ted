@@ -9,6 +9,15 @@ export default defineConfig({
       main: {
         // Shortcut of `build.lib.entry`.
         entry: 'electron/main.ts',
+        vite: {
+          build: {
+            rollupOptions: {
+              // CommonJS that needs __dirname, which an ES module bundle lacks.
+              // Loaded from node_modules at runtime instead.
+              external: ['tesseract.js'],
+            },
+          },
+        },
       },
       preload: {
         // Shortcut of `build.rollupOptions.input`.
