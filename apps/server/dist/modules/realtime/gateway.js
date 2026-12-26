@@ -5,6 +5,7 @@ import { REALTIME_EVENTS } from "./events.js";
 import { realtimeManager } from "./manager.js";
 import { closeDeepgramSession, initializeDeepgramSession, sendAudioToDeepgram, } from "./deepgram.js";
 import { resumePendingQuestion, triggerManualAiPrompt, } from "./transcript.js";
+import { isAnswerStyle } from "../ai/types.js";
 import { endSession } from "../session/service.js";
 import { ACCESS_COOKIE } from "../../lib/cookies.js";
 import { authenticateAccessToken, readBearerToken, } from "../../middleware/auth.js";
@@ -107,6 +108,9 @@ export async function realtimeGateway(app) {
             const state = realtimeManager.getSession(sessionId);
             state.mode = mode;
             state.micTriggersAi = Boolean(payload.micTriggersAi);
+            if (isAnswerStyle(payload.answerStyle)) {
+                state.answerStyle = payload.answerStyle;
+            }
             const previousSocket = realtimeManager.getSocket(sessionId);
             realtimeManager.attachSocket(sessionId, socket);
             activeSessionId = sessionId;
@@ -150,11 +154,16 @@ export async function realtimeGateway(app) {
                     await updateSessionMode(sessionId, mode);
                     break;
                 }
-                case REALTIME_EVENTS.session.updateConfig:
+                case REALTIME_EVENTS.session.updateConfig: {
+                    const state = realtimeManager.getSession(sessionId);
+                    if (state && isAnswerStyle(payload?.answerStyle)) {
+                        state.answerStyle = payload.answerStyle;
+                    }
                     if (typeof payload?.micTriggersAi === "boolean") {
                         realtimeManager.setMicTriggersAi(sessionId, payload.micTriggersAi);
                     }
                     break;
+                }
                 case REALTIME_EVENTS.ai.prompt:
                     // Not awaited: later messages must not wait for the answer.
                     triggerManualAiPrompt(sessionId, String(payload?.text ?? "")).catch((err) => console.error("Manual prompt failed:", err));

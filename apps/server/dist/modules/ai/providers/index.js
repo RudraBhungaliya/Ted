@@ -20,14 +20,14 @@ const PROVIDERS = [
  * Streams an answer from the first provider that works. Falls back to the next
  * one only while nothing has been shown to the user yet.
  */
-export async function streamConversationalReply(question, turns, onToken, mode, sessionSignal) {
+export async function streamConversationalReply(question, turns, onToken, options, sessionSignal) {
     let lastError = new Error("No AI provider API key configured (GEMINI_API_KEY or XAI_API_KEY).");
     for (const { provider, model, isConfigured, stream } of PROVIDERS) {
         if (!isConfigured())
             continue;
         let emittedAny = false;
         try {
-            await streamWithTimeout((emit, signal) => stream(question, turns, emit, mode, signal), (token) => {
+            await streamWithTimeout((emit, signal) => stream(question, turns, emit, options, signal), (token) => {
                 emittedAny = true;
                 onToken(token);
             }, env.AI_FIRST_TOKEN_TIMEOUT_MS, sessionSignal);

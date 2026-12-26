@@ -1,4 +1,5 @@
-import type { ConversationTurn } from "../ai/types.js";
+import type { AnswerStyle, ConversationTurn } from "../ai/types.js";
+import type { GoalTexts } from "../goals/context.js";
 
 export type ConnectionPayload = {
   sessionId: string;
@@ -34,4 +35,6 @@ export type SessionState = {
   mode: "interview" | "meeting";
   screenContext: string;
   micTriggersAi: boolean;
+  answerStyle: AnswerStyle;
+  goal: GoalTexts | null;
 };

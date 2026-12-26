@@ -2,6 +2,7 @@ import { db } from "../../db/client.js";
 import { lockUser } from "../../db/locks.js";
 import { BadRequestError } from "../../utils/error.js";
 import { billingRepository } from "../billing/billing.repository.js";
+import { getOwnedGoal } from "../goals/goal.service.js";
 import { teardownRealtimeSession } from "../realtime/teardown.js";
 import { getMaxSessions, incrementUsageStats, } from "../usage/usage.service.js";
 import { generateSessionSummary } from "./summary.js";
@@ -106,7 +107,9 @@ function mapSessionTimeline(session) {
     const orderedTurns = [...spokenTurns, ...aiTurns, ...legacyAiTranscriptTurns].sort((a, b) => a.timestamp - b.timestamp);
     return mergeAdjacentTurns(orderedTurns);
 }
-export async function createSession(userId, mode) {
+export async function createSession(userId, mode, goalId) {
+    if (goalId)
+        await getOwnedGoal(goalId, userId);
     const isPremium = await billingRepository.hasActiveSubscription(userId);
     const maxSessions = getMaxSessions(isPremium);
     const session = await db.$transaction(async (tx) => {
@@ -123,7 +126,7 @@ export async function createSession(userId, mode) {
                 throw new BadRequestError(`Session limit reached. You have used ${sessionCount} of ${maxSessions} allowed sessions. Please upgrade your plan.`);
             }
         }
-        return tx.session.create({ data: { userId, mode } });
+        return tx.session.create({ data: { userId, mode, goalId } });
     });
     void incrementUsageStats(userId, { sessions: 1 });
     return session;

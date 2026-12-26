@@ -3,7 +3,7 @@ import {
   type RealtimeHandlers,
 } from "../../lib/realtime/client";
 import { createSession, endSession } from "../session/api";
-import { useInterviewStore } from "./store";
+import { useInterviewStore, type AnswerStyle } from "./store";
 
 let activeClient: RealtimeClient | null = null;
 let soloModeWasAutomatic = false;
@@ -218,6 +218,11 @@ export const useInterview = () => {
     setMicTrigger(enabled);
   };
 
+  const handleSetAnswerStyle = (style: AnswerStyle) => {
+    useInterviewStore.getState().setAnswerStyle(style);
+    activeClient?.updateConfig({ answerStyle: style });
+  };
+
   const handleSendPrompt = (text: string) => {
     const trimmed = text.trim();
     if (!trimmed || !activeClient) return;
@@ -229,6 +234,7 @@ export const useInterview = () => {
     handleStop: stopInterview,
     handleSetMode,
     handleToggleMicTrigger,
+    handleSetAnswerStyle,
     handleSendPrompt,
   };
 };

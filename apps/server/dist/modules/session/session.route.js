@@ -1,14 +1,20 @@
+import { z } from "zod";
+import { validateSchema } from "../../utils/validate.js";
 import { authMiddleware } from "../../middleware/auth.js";
 import { assertSessionOwner } from "./ownership.js";
 import { createSessionController, endSessionController, getSessionController, getUserSessionsController, getActiveSessionController, deleteSessionController, regenerateSummaryController, } from "./controller.js";
+const createSessionSchema = z.object({
+    mode: z.string().optional(),
+    goalId: z.string().nullish(),
+});
 export async function sessionRoutes(app) {
     // 1. POST: /api/session/create
     app.post("/create", {
         preHandler: authMiddleware,
     }, async (request) => {
-        const { mode } = request.body ?? {};
+        const { mode, goalId } = validateSchema(createSessionSchema, request.body ?? {});
         const validMode = mode === "MEETING" ? "MEETING" : "INTERVIEW";
-        const session = await createSessionController(request.user.userId, validMode);
+        const session = await createSessionController(request.user.userId, validMode, goalId ?? undefined);
         return {
             success: true,
             session,

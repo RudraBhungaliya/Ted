@@ -1,7 +1,9 @@
 "use client";
 
 import { ReactNode, useState, useEffect, useRef } from "react";
-import { useInterviewStore } from "../features/interview/store";
+import { useInterviewStore, type AnswerStyle } from "../features/interview/store";
+import AnswerStyleToggle from "../features/interview/AnswerStyleToggle";
+import GoalSelect from "../features/goals/GoalSelect";
 import {
   X,
   EyeOff,
@@ -27,6 +29,7 @@ type Props = {
   onStop: () => void;
   onSetMode?: (mode: "interview" | "meeting") => void;
   onToggleMicTrigger?: (enabled: boolean) => void;
+  onSetAnswerStyle: (style: AnswerStyle) => void;
   onSendPrompt?: (text: string) => void;
 };
 
@@ -38,6 +41,7 @@ export default function FloatingPanel({
   onStop,
   onSetMode,
   onToggleMicTrigger,
+  onSetAnswerStyle,
   onSendPrompt,
 }: Props) {
   const isRecording = useInterviewStore((state) => state.isRecording);
@@ -524,7 +528,7 @@ export default function FloatingPanel({
   const toggleStealth = () => {
     if (!isStealth) {
       setSavedSize(size);
-      const newStealthSize = { width: 240, height: 140 };
+      const newStealthSize = { width: 240, height: 210 };
       setSize(newStealthSize);
       setIsStealth(true);
       if (isIframe) {
@@ -698,6 +702,8 @@ export default function FloatingPanel({
               Select how you would like Ted to assist your conversation today.
             </p>
           </div>
+
+          <GoalSelect className="w-full max-w-[260px] mb-3" />
 
           <div className="flex flex-col gap-3 w-full max-w-[260px]">
             <button
@@ -1023,9 +1029,12 @@ export default function FloatingPanel({
               {/* Section 2: ANSWER / NOTE */}
               <div className={`flex-1 flex flex-col rounded-2xl border border-amber-200/90 bg-amber-50/70 min-h-0 shadow-2xs ${isStealth ? "p-2" : "p-3"}`}>
                 {!isStealth && (
-                  <div className="flex items-center gap-1.5 flex-none text-[10px] uppercase tracking-wider text-amber-900 mb-1.5 font-bold select-none">
-                    <span className="w-1.5 h-1.5 rounded-full bg-amber-600" />
-                    {sessionMode === "meeting" ? "Live Notes" : "Suggested Response"}
+                  <div className="flex items-center justify-between gap-2 flex-none select-none mb-1.5">
+                    <span className="flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-amber-900 font-bold">
+                      <span className="w-1.5 h-1.5 rounded-full bg-amber-600" />
+                      {sessionMode === "meeting" ? "Live Notes" : "Suggested Response"}
+                    </span>
+                    <AnswerStyleToggle onChange={onSetAnswerStyle} />
                   </div>
                 )}
                 <div

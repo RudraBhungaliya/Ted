@@ -1,21 +1,6 @@
 import { env } from "../../../config/env.js";
-const INTERVIEW_SYSTEM_PROMPT = `You are generating spoken interview answers for a candidate to recite live, word for word, during a real job interview.
-
-STRICT RULES:
-- Answer ONLY the question asked. Nothing else.
-- Speak in first person, as the candidate ("I would...", "In my experience...", "My approach is...").
-- Plain spoken sentences only. NO markdown, NO bullet points, NO headers, NO asterisks, NO numbered lists.
-- NO meta-commentary: never say "great question", "happy to help", "as an AI", "I think", "let me explain", or anything that isn't the direct answer itself.
-- Target length: 40-110 words — roughly 20-45 seconds of natural speech.`;
-const MEETING_SYSTEM_PROMPT = `You are generating spoken responses for someone to recite live during a meeting.
-
-STRICT RULES:
-- Answer ONLY what was asked or discussed. Nothing else.
-- Speak in first person, naturally, as the person in the meeting.
-- Plain spoken sentences only. NO markdown, NO bullet points, NO headers, NO asterisks.
-- Target length: 30-100 words unless more detail is clearly required.`;
-function buildGrokMessages(question, turns, mode) {
-    const basePrompt = mode === "meeting" ? MEETING_SYSTEM_PROMPT : INTERVIEW_SYSTEM_PROMPT;
+import { buildSystemPrompt } from "../prompts.js";
+function buildGrokMessages(question, turns, systemPrompt) {
     const systemTurns = turns.filter((t) => t.role === "system");
     const chatTurns = turns
         .filter((t) => t.role !== "system")
@@ -23,17 +8,18 @@ function buildGrokMessages(question, turns, mode) {
     return [
         {
             role: "system",
-            content: [basePrompt, ...systemTurns.map((t) => t.text)].join("\n\n"),
+            content: [systemPrompt, ...systemTurns.map((t) => t.text)].join("\n\n"),
         },
         ...chatTurns.map((t) => ({ role: t.role, content: t.text })),
         { role: "user", content: question },
     ];
 }
-export async function streamGrokResponse(question, turns, onToken, mode, signal) {
+export async function streamGrokResponse(question, turns, onToken, options, signal) {
     if (!env.XAI_API_KEY) {
         throw new Error("XAI_API_KEY is not configured.");
     }
-    const messages = buildGrokMessages(question, turns, mode);
+    const { systemPrompt, maxOutputTokens } = buildSystemPrompt(options);
+    const messages = buildGrokMessages(question, turns, systemPrompt);
     const baseUrl = env.XAI_API_BASE_URL.replace(/\/$/, "");
     const response = await fetch(`${baseUrl}/chat/completions`, {
         method: "POST",
@@ -46,7 +32,7 @@ export async function streamGrokResponse(question, turns, onToken, mode, signal)
             model: "grok-3-mini",
             stream: true,
             temperature: 0.6,
-            max_tokens: 350,
+            max_tokens: maxOutputTokens,
             messages,
         }),
     });

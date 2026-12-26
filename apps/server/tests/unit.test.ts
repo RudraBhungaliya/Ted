@@ -18,6 +18,10 @@ const { encodeStereoPcm16, StreamResampler } = await import(
   "../../web/app/lib/realtime/pcm.js"
 );
 
+const { buildGoalContext, selectRelevantText, splitIntoChunks } = await import(
+  "../src/modules/goals/context.js"
+);
+
 const schema = z.object({ headline: z.string() });
 const expected = { headline: "Two Sum" };
 
@@ -177,3 +181,31 @@ for (const inputRate of [48000, 44100, 16000, 8000]) {
     }
   });
 }
+
+test("goal context picks the matching parts within budget", () => {
+  const filler = Array.from(
+    { length: 40 },
+    (_, i) => `Entry ${i}: maintained internal reporting dashboards for the finance department and wrote weekly notes.`,
+  );
+  const kafka = "Scaled the Kafka pipeline at Acme from 2k to 90k events per second.";
+  filler.splice(25, 0, kafka);
+  const text = ["Jane Doe, senior backend engineer.", ...filler].join("\n\n");
+
+  const picked = selectRelevantText(text, "How did you scale Kafka?", 600);
+  assert.ok(picked.length <= 600, String(picked.length));
+  assert.ok(picked.includes(kafka));
+  assert.ok(picked.startsWith("Jane Doe"), "the opening always comes along");
+  assert.equal(selectRelevantText("short", "anything", 600), "short");
+  assert.match(selectRelevantText(text, "Tell me about yourself", 600), /^Jane Doe/);
+
+  // A text without any break is still cut into usable chunks without loss.
+  const solid = "x".repeat(1800);
+  assert.equal(splitIntoChunks(solid).join(""), solid);
+  assert.ok(splitIntoChunks(solid).every((chunk) => chunk.length <= 500));
+
+  const goal = { title: "Acme", resume: text, jobDescription: "", stories: "" };
+  const followUp = buildGoalContext(goal, "Can you go deeper?", "Tell me about Kafka");
+  assert.ok(followUp.includes(kafka), "follow-ups use the previous question");
+  assert.ok(!followUp.includes("JOB DESCRIPTION:"), "empty sections are left out");
+  assert.equal(buildGoalContext({ ...goal, resume: " " }, "Hi"), "");
+});

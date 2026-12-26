@@ -1,7 +1,7 @@
 import { REALTIME_CONFIG } from "../constants";
 import { AudioEngine, type AudioStartResult } from "./audio";
 import { REALTIME_EVENTS, type RealtimeInboundMessage } from "./event";
-import { useInterviewStore } from "../../features/interview/store";
+import { useInterviewStore, type AnswerStyle } from "../../features/interview/store";
 
 export type RealtimeHandlers = {
   onTranscript: (
@@ -66,10 +66,12 @@ export class RealtimeClient {
       }, CONNECT_TIMEOUT_MS);
 
       socket.onopen = () => {
-        const { sessionMode, micTriggersAi } = useInterviewStore.getState();
+        const { sessionMode, micTriggersAi, answerStyle } =
+          useInterviewStore.getState();
         this.sendTo(socket, REALTIME_EVENTS.session.start, {
           mode: sessionMode,
           micTriggersAi,
+          answerStyle,
         });
       };
 
@@ -223,7 +225,10 @@ export class RealtimeClient {
     this.send(REALTIME_EVENTS.session.updateMode, { mode });
   }
 
-  updateConfig(config: { micTriggersAi: boolean }): void {
+  updateConfig(config: {
+    micTriggersAi?: boolean;
+    answerStyle?: AnswerStyle;
+  }): void {
     this.send(REALTIME_EVENTS.session.updateConfig, config);
   }
 

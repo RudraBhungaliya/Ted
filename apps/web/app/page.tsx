@@ -1,5 +1,6 @@
 "use client";
 
+import GoalSelect from "./features/goals/GoalSelect";
 import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { Mic, ArrowRight, Briefcase, Coffee, Calendar, Clock, Monitor } from "lucide-react";
@@ -293,6 +294,8 @@ export default function Home() {
             <p className="text-stone-500 text-xs mb-6 leading-relaxed">
               Select the mode best suited for your conversation today.
             </p>
+
+            <GoalSelect className="mb-4" />
 
             <div className="space-y-3">
               <button

@@ -1,7 +1,7 @@
 import { createSession, endSession, getSessionById, getUserSessions, getActiveSessionByUserId, deleteSessionById, } from "./service.js";
 import { generateSessionSummary } from "./summary.js";
-export async function createSessionController(userId, mode) {
-    return await createSession(userId, mode);
+export async function createSessionController(userId, mode, goalId) {
+    return await createSession(userId, mode, goalId);
 }
 export async function endSessionController(sessionId) {
     return await endSession(sessionId);

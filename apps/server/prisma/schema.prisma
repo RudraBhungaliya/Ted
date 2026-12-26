@@ -48,6 +48,8 @@ model User {
 
   sessions Session[]
 
+  goals Goal[]
+
   subscription Subscription?
 
   usage Usage?
@@ -174,10 +176,38 @@ model Usage {
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 }
 
+/// What a user is preparing for. Its texts ground the AI answers of a session.
+model Goal {
+  id String @id @default(cuid())
+
+  userId String
+
+  title String
+
+  resume String @default("") @db.Text
+
+  jobDescription String @default("") @db.Text
+
+  /// Short accounts of past work, separated by blank lines
+  stories String @default("") @db.Text
+
+  createdAt DateTime @default(now())
+
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  sessions Session[]
+
+  @@index([userId])
+}
+
 model Session {
   id String @id @default(cuid())
 
   userId String
+
+  goalId String?
 
   title String?
 
@@ -197,6 +227,8 @@ model Session {
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
+  goal Goal? @relation(fields: [goalId], references: [id], onDelete: SetNull)
+
   transcripts Transcript[]
 
   aiMessages AiMessage[]
@@ -206,6 +238,7 @@ model Session {
   summary SessionSummary?
 
   @@index([userId])
+  @@index([goalId])
 }
 
 enum SessionMode {

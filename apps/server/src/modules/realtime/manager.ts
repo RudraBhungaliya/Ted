@@ -103,6 +103,7 @@ class RealtimeManager {
     const session = await db.session.findUnique({
       where: { id: sessionId },
       include: {
+        goal: true,
         transcripts: {
           orderBy: {
             createdAt: "asc",
@@ -167,6 +168,8 @@ class RealtimeManager {
       mode,
       screenContext: "",
       micTriggersAi: false,
+      answerStyle: "cue",
+      goal: session.goal,
     });
 
     return true;

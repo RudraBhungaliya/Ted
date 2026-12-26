@@ -12,6 +12,7 @@ import { incrementUsageStats } from "../usage/usage.service.js";
 import { db } from "../../db/client.js";
 import { env } from "../../config/env.js";
 import { forgetQuestions, isDuplicateQuestion } from "../ai/detector.js";
+import { buildGoalContext } from "../goals/context.js";
 const speechFinalTimers = new Map();
 const activeReplies = new Map();
 const QUESTION_COMMIT_DEBOUNCE_MS = Math.max(80, Number(env.AI_RESPONSE_DEBOUNCE_MS) || 150);
@@ -105,6 +106,18 @@ async function triggerAiReply(sessionId) {
     const history = [...session.turns];
     if (history[history.length - 1]?.text === question)
         history.pop();
+    if (session.goal) {
+        // The previous question helps with follow-ups like "Can you go deeper?"
+        const previous = history.filter((turn) => turn.role === "user").at(-1);
+        const goalContext = buildGoalContext(session.goal, question, previous?.text);
+        if (goalContext) {
+            history.unshift({
+                role: "system",
+                text: goalContext,
+                timestamp: Date.now(),
+            });
+        }
+    }
     const screenContext = session.screenContext.trim();
     if (screenContext) {
         history.unshift({
@@ -121,7 +134,7 @@ async function triggerAiReply(sessionId) {
         const { provider, model } = await streamConversationalReply(question, history, (token) => {
             realtimeManager.appendAiToken(sessionId, token);
             sendToClient(sessionId, REALTIME_EVENTS.ai.token, { sessionId, token });
-        }, session.mode, reply.signal);
+        }, { mode: session.mode, answerStyle: session.answerStyle }, reply.signal);
         const fullAiReply = realtimeManager.finalizeAiTurn(sessionId);
         if (fullAiReply.trim()) {
             await db.aiMessage.create({

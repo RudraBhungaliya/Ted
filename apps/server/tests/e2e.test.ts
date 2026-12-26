@@ -427,6 +427,125 @@ test("full session: realtime prompt, screen, transcript, summary, quota, delete"
   assert.equal((await call(`/api/session/${id}`, { token: user.token })).status, 404);
 });
 
+/** The smallest useful PDF: one page with one line of text. */
+function makePdf(text: string): Uint8Array<ArrayBuffer> {
+  const stream = `BT /F1 12 Tf 20 100 Td (${text}) Tj ET`;
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+    `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`,
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+  ];
+  let pdf = "%PDF-1.4\n";
+  const offsets = objects.map((body, i) => {
+    const offset = pdf.length;
+    pdf += `${i + 1} 0 obj\n${body}\nendobj\n`;
+    return offset;
+  });
+  const xref = pdf.length;
+  pdf += `xref\n0 6\n0000000000 65535 f \n${offsets.map((o) => `${String(o).padStart(10, "0")} 00000 n \n`).join("")}`;
+  pdf += `trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`;
+  return new TextEncoder().encode(pdf);
+}
+
+test("goals: PDF import, ownership, grounded answers and answer styles", async () => {
+  const [user, stranger] = await Promise.all([signup("goals"), signup("goals-other")]);
+  const { token } = user;
+
+  const extract = async (body: BodyInit, auth = token) => {
+    const res = await fetch(`${API}/api/goals/extract-pdf`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${auth}`, "content-type": "application/pdf" },
+      body,
+    });
+    return { status: res.status, json: (await res.json()) as any };
+  };
+  const pdf = await extract(makePdf("Cut Redis latency by 43 percent at Acme"));
+  assert.equal(pdf.status, 200, pdf.json.message);
+  assert.equal(pdf.json.data.text, "Cut Redis latency by 43 percent at Acme");
+  assert.equal((await extract("not a pdf")).status, 400);
+  assert.equal((await extract("%PDF-1.4 broken")).status, 400);
+  assert.equal((await extract(makePdf("x"), "garbage")).status, 401);
+  assert.equal((await extract(new Uint8Array(5 * 1024 * 1024 + 1))).status, 413);
+
+  assert.equal((await call("/api/goals")).status, 401);
+  assert.equal((await call("/api/goals", { token, body: { title: " " } })).status, 400);
+  assert.equal(
+    (await call("/api/goals", { token, body: { title: "x", resume: "a".repeat(30_001) } })).status,
+    400,
+  );
+  const created = await call("/api/goals", {
+    token,
+    body: { title: "Backend at Acme", resume: "draft\0", jobDescription: "Needs caching skills" },
+  });
+  assert.equal(created.status, 200, created.json.message);
+  const goalId = created.json.data.id;
+  const input = {
+    title: "Backend at Acme",
+    resume: pdf.json.data.text,
+    jobDescription: "Needs caching skills",
+    stories: "",
+  };
+  for (const auth of [stranger.token, undefined]) {
+    const expected = auth ? 403 : 401;
+    assert.equal(
+      (await call(`/api/goals/${goalId}`, { method: "PUT", token: auth, body: input })).status,
+      expected,
+    );
+    assert.equal(
+      (await call(`/api/goals/${goalId}`, { method: "DELETE", token: auth })).status,
+      expected,
+    );
+  }
+  const startWith = (auth: string, id: string) =>
+    call("/api/session/create", { token: auth, body: { mode: "INTERVIEW", goalId: id } });
+  assert.equal((await startWith(stranger.token, goalId)).status, 403);
+  assert.equal((await startWith(token, "missing")).status, 404);
+  assert.equal(
+    (await call(`/api/goals/${goalId}`, { method: "PUT", token, body: input })).status,
+    200,
+  );
+  assert.equal((await call("/api/goals", { token })).json.data.length, 1);
+  assert.equal((await call("/api/goals", { token: stranger.token })).json.data.length, 0);
+
+  const session = await startWith(token, goalId);
+  assert.equal(session.status, 200, session.json.message);
+  const client = await connect(token, session.json.session.id);
+  const ask = async (text: string) => {
+    const done = client.of("ai.end").length;
+    client.send("ai.prompt", { text });
+    await until(() => client.of("ai.end").length > done);
+    const { systemInstruction, generationConfig } = mocks.stats.lastGeminiBody;
+    return {
+      system: JSON.stringify(systemInstruction),
+      maxTokens: generationConfig.maxOutputTokens,
+    };
+  };
+
+  const cue = await ask("How do you make Redis fast?");
+  assert.match(cue.system, /Cut Redis latency by 43 percent/);
+  assert.match(cue.system, /Needs caching skills/);
+  assert.match(cue.system, /Exactly 3 lines/, "cue is the default");
+
+  client.send("session.updateConfig", { answerStyle: "structure" });
+  const structure = await ask("And how would you measure it?");
+  assert.match(structure.system, /Approach:/);
+  assert.doesNotMatch(structure.system, /Exactly 3 lines/);
+
+  client.send("session.updateConfig", { answerStyle: "full" });
+  client.send("session.updateConfig", { answerStyle: "nonsense" });
+  const full = await ask("What would you do differently?");
+  assert.match(full.system, /word for word/);
+  assert.ok(cue.maxTokens < structure.maxTokens && structure.maxTokens < full.maxTokens);
+
+  // The live session keeps its copy, and the stored one just loses the link.
+  assert.equal((await call(`/api/goals/${goalId}`, { method: "DELETE", token })).status, 200);
+  assert.equal(await sessionStatus(session.json.session.id), "ACTIVE");
+  client.send("session.end");
+  await until(() => client.closeCode !== null && mocks.deepgram.open.size === 0);
+});
+
 test("realtime: rejects unauthenticated and foreign sockets", async () => {
   const [owner, stranger] = await Promise.all([signup("ws-owner"), signup("ws-stranger")]);
   const id = await createSession(owner);

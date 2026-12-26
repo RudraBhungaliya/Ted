@@ -1,3 +1,4 @@
+import { getSelectedGoalId } from "../goals/api";
 import { getApiOrigin, getAuthHeaders } from "../../lib/api/client";
 
 const API_URL = getApiOrigin();
@@ -37,7 +38,7 @@ export async function createSession(mode: "INTERVIEW" | "MEETING") {
     headers: getAuthHeaders({
       "Content-Type": "application/json",
     }),
-    body: JSON.stringify({ mode }),
+    body: JSON.stringify({ mode, goalId: getSelectedGoalId() }),
   });
 
   if (!response.ok) {

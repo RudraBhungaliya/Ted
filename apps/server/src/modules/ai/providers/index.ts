@@ -2,7 +2,7 @@ import { streamGeminiResponse } from "./gemini.js";
 import { streamGrokResponse } from "./grok.js";
 import { streamWithTimeout } from "../stream.js";
 import { env } from "../../../config/env.js";
-import type { StreamTokenHandler, ConversationTurn } from "../types.js";
+import type { ConversationTurn, ReplyOptions, StreamTokenHandler } from "../types.js";
 
 const PROVIDERS = [
   {
@@ -27,7 +27,7 @@ export async function streamConversationalReply(
   question: string,
   turns: ConversationTurn[],
   onToken: StreamTokenHandler,
-  mode: "interview" | "meeting",
+  options: ReplyOptions,
   sessionSignal: AbortSignal,
 ): Promise<{ provider: string; model: string }> {
   let lastError: unknown = new Error(
@@ -40,7 +40,7 @@ export async function streamConversationalReply(
     let emittedAny = false;
     try {
       await streamWithTimeout(
-        (emit, signal) => stream(question, turns, emit, mode, signal),
+        (emit, signal) => stream(question, turns, emit, options, signal),
         (token) => {
           emittedAny = true;
           onToken(token);

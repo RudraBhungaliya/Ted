@@ -13,6 +13,7 @@ import {
   ArrowRight,
   Info,
 } from "lucide-react";
+import GoalSelect from "../../features/goals/GoalSelect";
 import { createSession } from "../../features/session/api";
 
 export default function NewSessionPage() {
@@ -184,6 +185,8 @@ export default function NewSessionPage() {
             </div>
           </button>
         </div>
+
+        <GoalSelect className="mb-8" />
 
         {/* Readiness Checklist / Device Notes */}
         <div className="p-5 rounded-2xl bg-stone-100/70 border border-stone-200/80 mb-8 flex flex-col sm:flex-row sm:items-center justify-between gap-4">

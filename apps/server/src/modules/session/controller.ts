@@ -11,10 +11,12 @@ import { generateSessionSummary } from "./summary.js";
 export async function createSessionController(
     userId : string,
     mode : "INTERVIEW" | "MEETING",
+    goalId? : string,
 ){
     return await createSession(
         userId,
         mode,
+        goalId,
     );
 }
 

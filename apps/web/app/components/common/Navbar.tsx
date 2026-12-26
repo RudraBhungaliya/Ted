@@ -51,6 +51,7 @@ export default function Navbar({ user, onLogout }: NavbarProps) {
 
   const navItems = [
     { label: "Workspace", href: "/" },
+    { label: "Goals", href: "/goals" },
     { label: "History", href: "/history" },
     { label: "Analytics", href: "/dashboard" },
     { label: "Billing", href: "/billing" },

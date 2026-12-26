@@ -95,7 +95,11 @@ Runs alongside video conferencing applications, code editors, and browsers. Feat
 - Electron desktop capture grabs screen frames on demand.
 - Integrated **Tesseract.js** extracts visible code, problem statements, and diagram text for instant grounding.
 
-### 5. Subscription & Quota Enforcement
+### 5. Personal Goals & Answer Styles
+- A **goal** holds a resume, job description and stories (pasted or imported from PDF). Ted adds the parts that match each question to the prompt.
+- Switch between **Cue** (three talking points), **Structure** (approach, proof, result) and **Full** (a complete spoken answer) during a session.
+
+### 6. Subscription & Quota Enforcement
 - Tiered subscription plans (Monthly and Yearly Premium).
 - **Razorpay** checkout integration, webhook verification, and automatic session quota management.
 

@@ -10,6 +10,7 @@ export default function Overlay() {
     handleStop,
     handleSetMode,
     handleToggleMicTrigger,
+    handleSetAnswerStyle,
     handleSendPrompt,
   } = useInterview();
   const isRecording = useInterviewStore((s) => s.isRecording);
@@ -20,6 +21,7 @@ export default function Overlay() {
       onStop={handleStop}
       onSetMode={handleSetMode}
       onToggleMicTrigger={handleToggleMicTrigger}
+      onSetAnswerStyle={handleSetAnswerStyle}
       onSendPrompt={handleSendPrompt}
     >
       <div className="h-full w-full flex items-center justify-center text-xs text-stone-500 font-medium py-3">

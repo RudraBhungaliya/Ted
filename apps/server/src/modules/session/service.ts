@@ -2,6 +2,7 @@ import { db } from "../../db/client.js";
 import { lockUser } from "../../db/locks.js";
 import { BadRequestError } from "../../utils/error.js";
 import { billingRepository } from "../billing/billing.repository.js";
+import { getOwnedGoal } from "../goals/goal.service.js";
 import { teardownRealtimeSession } from "../realtime/teardown.js";
 import {
   getMaxSessions,
@@ -148,7 +149,10 @@ function mapSessionTimeline(session: SessionWithChat) {
 export async function createSession(
   userId: string,
   mode: "INTERVIEW" | "MEETING",
+  goalId?: string,
 ) {
+  if (goalId) await getOwnedGoal(goalId, userId);
+
   const isPremium = await billingRepository.hasActiveSubscription(userId);
   const maxSessions = getMaxSessions(isPremium);
 
@@ -170,7 +174,7 @@ export async function createSession(
       }
     }
 
-    return tx.session.create({ data: { userId, mode } });
+    return tx.session.create({ data: { userId, mode, goalId } });
   });
 
   void incrementUsageStats(userId, { sessions: 1 });

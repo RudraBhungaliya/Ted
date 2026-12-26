@@ -1,4 +1,6 @@
 import type { FastifyInstance } from "fastify";
+import { z } from "zod";
+import { validateSchema } from "../../utils/validate.js";
 import { authMiddleware } from "../../middleware/auth.js";
 import { assertSessionOwner } from "./ownership.js";
 import {
@@ -11,6 +13,11 @@ import {
   regenerateSummaryController,
 } from "./controller.js";
 
+const createSessionSchema = z.object({
+  mode: z.string().optional(),
+  goalId: z.string().nullish(),
+});
+
 export async function sessionRoutes(app: FastifyInstance) {
   // 1. POST: /api/session/create
   app.post(
@@ -19,12 +26,16 @@ export async function sessionRoutes(app: FastifyInstance) {
       preHandler: authMiddleware,
     },
     async (request) => {
-      const { mode } = (request.body as { mode?: "INTERVIEW" | "MEETING" }) ?? {};
+      const { mode, goalId } = validateSchema(
+        createSessionSchema,
+        request.body ?? {},
+      );
       const validMode = mode === "MEETING" ? "MEETING" : "INTERVIEW";
 
       const session = await createSessionController(
         request.user!.userId,
         validMode,
+        goalId ?? undefined,
       );
 
       return {
