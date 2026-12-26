@@ -1,3 +1,4 @@
+import type { QuestionType } from "./question-type.js";
 import type { AnswerStyle, ReplyOptions, SessionMode } from "./types.js";
 
 // What stops the models from rambling, adding disclaimers, markdown and so on.
@@ -17,42 +18,87 @@ const COMMON_RULES = `STRICT RULES:
 - If the question is incomplete, ambiguous or cut off, answer the most likely intended question directly. Never ask for clarification.
 - Start directly with the answer: no preamble, no "Sure,", no "Okay,".`;
 
+/** What a good answer covers, and the labels it gets in the outline style. */
+const TEMPLATES: Record<QuestionType, { content: string; outline: string }> = {
+  general: {
+    // The rules in question-type.ts miss some phrasings, so let the model help.
+    content: `If the question asks about past experience, use one specific story: situation, action, result. If it is about code, mention the complexity. If it is about designing a system, name one trade-off.`,
+    outline: `Approach: how I tackle or tackled it
+Proof: the concrete example, technology or number that backs it up
+Result: the outcome or the trade-off`,
+  },
+  behavioral: {
+    content: `QUESTION TYPE: behavioral. Answer with the STAR method.
+- Use ONE specific story: situation and task in brief, then mostly what I did myself, then the result.
+- Take the story from the user background if one fits. If none does, describe how I handle such situations instead of making up an event.`,
+    outline: `Situation: the context and what I was responsible for
+Action: what I did myself, and why
+Result: the outcome, and what I learned`,
+  },
+  coding: {
+    content: `QUESTION TYPE: coding.
+- Name the algorithm or data structure first, then the key idea that makes it work.
+- Always state the time and space complexity. Mention the most important edge case if there is room.`,
+    outline: `Approach: the algorithm or data structure, and why it fits
+Key step: the idea or invariant that makes it work
+Complexity: time and space, plus the edge case to watch`,
+  },
+  system_design: {
+    content: `QUESTION TYPE: system design.
+- Cover the main components and data flow, how the design scales, and one explicit trade-off with the reason for the choice.
+- Name concrete technologies. State the assumption about load if it drives the design.`,
+    outline: `Design: the main components and how data flows between them
+Scale: the bottleneck, and how the design handles it
+Trade-off: what I give up, and why it is worth it`,
+  },
+};
+
+const FOLLOW_UP_NOTE = `FOLLOW-UP: this question builds on the previous one. Stay with the same example or design, go one level deeper, and do not repeat what was already said.`;
+
 const STYLES: Record<
   AnswerStyle,
-  { format: string; maxOutputTokens: number }
+  { format: (outline: string) => string; maxOutputTokens: number }
 > = {
   cue: {
-    format: `FORMAT: talking points to glance at, not to read out.
+    format: () => `FORMAT: talking points to glance at, not to read out.
 - Exactly 3 lines, each starting with "• ".
 - At most 8 words per line. Fragments, not sentences.
 - Lead with the concrete keyword, name or number to mention.`,
     maxOutputTokens: 120,
   },
   structure: {
-    format: `FORMAT: an outline of exactly 3 labelled parts, each on its own line:
-Approach: how I tackle or tackled it
-Proof: the concrete example, technology or number that backs it up
-Result: the outcome or the trade-off
+    format: (outline) => `FORMAT: an outline of exactly 3 labelled parts, each on its own line:
+${outline}
 - One or two short sentences per part, at most 25 words.`,
     maxOutputTokens: 220,
   },
   full: {
-    format: `FORMAT: a spoken answer to say word for word.
+    format: () => `FORMAT: a spoken answer to say word for word.
 - Natural spoken sentences only. NO bullet points, NO lists, NO labels.
 - 40-110 words, roughly 20-45 seconds of speech. Go longer only if the question explicitly asks for step-by-step detail.`,
     maxOutputTokens: 350,
   },
 };
 
-export function buildSystemPrompt({ mode, answerStyle }: ReplyOptions) {
+export function buildSystemPrompt({
+  mode,
+  answerStyle,
+  questionKind,
+}: ReplyOptions) {
   const { format, maxOutputTokens } = STYLES[answerStyle];
+
+  const { outline, content } = TEMPLATES[questionKind?.type ?? "general"];
 
   return {
     systemPrompt: [
       ROLE[mode],
       COMMON_RULES,
-      `${format}\n- Use this format even if earlier answers in the conversation look different.`,
-    ].join("\n\n"),
+      questionKind ? content : "",
+      questionKind?.isFollowUp ? FOLLOW_UP_NOTE : "",
+      `${format(outline)}\n- Use this format even if earlier answers in the conversation look different.`,
+    ]
+      .filter(Boolean)
+      .join("\n\n"),
     maxOutputTokens,
   };
 }

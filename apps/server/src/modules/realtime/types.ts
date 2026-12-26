@@ -1,4 +1,5 @@
 import type { AnswerStyle, ConversationTurn } from "../ai/types.js";
+import type { QuestionKind } from "../ai/question-type.js";
 import type { GoalTexts } from "../goals/context.js";
 
 export type ConnectionPayload = {
@@ -37,4 +38,6 @@ export type SessionState = {
   micTriggersAi: boolean;
   answerStyle: AnswerStyle;
   goal: GoalTexts | null;
+  /** Of the question that is being answered, or was answered last. */
+  questionKind: QuestionKind | null;
 };

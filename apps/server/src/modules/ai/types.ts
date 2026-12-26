@@ -1,3 +1,5 @@
+import type { QuestionKind } from "./question-type.js";
+
 export type ConversationRole =
     | "system"
     | "user"
@@ -28,4 +30,6 @@ export function isAnswerStyle(value: unknown): value is AnswerStyle {
 export type ReplyOptions = {
     mode : SessionMode;
     answerStyle : AnswerStyle;
+    /** Null when the question was not classified, as in meetings. */
+    questionKind : QuestionKind | null;
 };

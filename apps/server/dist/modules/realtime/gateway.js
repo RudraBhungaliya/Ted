@@ -127,7 +127,10 @@ export async function realtimeGateway(app) {
             // The client drops a half-streamed answer when its socket closes, so
             // replay what it missed. The rest follows as regular tokens.
             if (state.aiStreaming) {
-                sendEvent(socket, REALTIME_EVENTS.ai.start, { sessionId });
+                sendEvent(socket, REALTIME_EVENTS.ai.start, {
+                    sessionId,
+                    questionKind: state.questionKind,
+                });
                 sendEvent(socket, REALTIME_EVENTS.ai.token, {
                     sessionId,
                     token: state.currentAiTokens.join(""),

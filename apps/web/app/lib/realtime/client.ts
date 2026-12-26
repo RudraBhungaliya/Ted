@@ -1,7 +1,11 @@
 import { REALTIME_CONFIG } from "../constants";
 import { AudioEngine, type AudioStartResult } from "./audio";
 import { REALTIME_EVENTS, type RealtimeInboundMessage } from "./event";
-import { useInterviewStore, type AnswerStyle } from "../../features/interview/store";
+import {
+  useInterviewStore,
+  type AnswerStyle,
+  type QuestionKind,
+} from "../../features/interview/store";
 
 export type RealtimeHandlers = {
   onTranscript: (
@@ -14,7 +18,7 @@ export type RealtimeHandlers = {
     },
   ) => void;
   onAiToken: (token: string) => void;
-  onAiStart: () => void;
+  onAiStart: (questionKind: QuestionKind | null) => void;
   onAiEnd: () => void;
   onStatus: (message: string) => void;
   onError: (message: string) => void;
@@ -136,7 +140,7 @@ export class RealtimeClient {
         break;
       }
       case REALTIME_EVENTS.ai.start:
-        handlers.onAiStart();
+        handlers.onAiStart(payload?.questionKind ?? null);
         handlers.onStatus("Answering");
         break;
       case REALTIME_EVENTS.ai.token:

@@ -133,6 +133,7 @@ class RealtimeManager {
             micTriggersAi: false,
             answerStyle: "cue",
             goal: session.goal,
+            questionKind: null,
         });
         return true;
     }

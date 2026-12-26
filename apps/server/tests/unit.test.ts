@@ -22,6 +22,9 @@ const { buildGoalContext, selectRelevantText, splitIntoChunks } = await import(
   "../src/modules/goals/context.js"
 );
 
+const { classifyQuestion } = await import("../src/modules/ai/question-type.js");
+const { buildSystemPrompt } = await import("../src/modules/ai/prompts.js");
+
 const schema = z.object({ headline: z.string() });
 const expected = { headline: "Two Sum" };
 
@@ -208,4 +211,98 @@ test("goal context picks the matching parts within budget", () => {
   assert.ok(followUp.includes(kafka), "follow-ups use the previous question");
   assert.ok(!followUp.includes("JOB DESCRIPTION:"), "empty sections are left out");
   assert.equal(buildGoalContext({ ...goal, resume: " " }, "Hi"), "");
+});
+
+test("questions are classified by type", () => {
+  const cases = {
+    behavioral: [
+      "Tell me about a time you had a conflict with a coworker.",
+      "Okay great, so can you give me an example of when you missed a deadline?",
+      "Tell me about a time you scaled a service to millions of users.",
+      "Have you ever disagreed with your manager?",
+      "What's your proudest achievement?",
+      "How do you handle negative feedback?",
+      "Describe a challenging project you worked on.",
+      "Can you talk about a project that didn't go as planned?",
+      "What's the hardest bug you've ever fixed?",
+      "How did you handle a situation when a release went wrong?",
+    ],
+    coding: [
+      "Write a function that reverses a linked list.",
+      "Given an array of integers, return the two numbers that add up to a target.",
+      "What's the time complexity of quicksort?",
+      "How would you find duplicates in an array?",
+      "Implement an LRU cache.",
+      "Let's say you have a sorted array, how do you find a number in it?",
+      "Could you solve the two sum problem?",
+      "Design an algorithm to detect a cycle in a graph.",
+    ],
+    system_design: [
+      "Design a URL shortener.",
+      "Let's design Instagram.",
+      "How would you build something like WhatsApp?",
+      "How do you make sure the service stays up if a data center fails?",
+      "How would you design Twitter's news feed?",
+      "Can you design a rate limiter for our API?",
+      "How would you scale a chat app to ten million users?",
+      "When would you use sharding over replication?",
+    ],
+    general: [
+      "Tell me about yourself.",
+      "Why do you want to work here?",
+      "What are your strengths and weaknesses?",
+      "What is the difference between a process and a thread?",
+      "What do you know about design patterns?",
+      "What does the word design mean to you?",
+      "How do you build a relationship with your team?",
+      "Is there anything you'd like to ask us?",
+      "Do you have any questions for us?",
+    ],
+  };
+  for (const [type, questions] of Object.entries(cases)) {
+    for (const question of questions) {
+      const previous = ["What is your notice period?"];
+      assert.deepEqual(
+        classifyQuestion(question, previous),
+        { type, isFollowUp: false },
+        question,
+      );
+    }
+  }
+});
+
+test("follow-ups keep the topic until a new question comes", () => {
+  const asked = ["Design a URL shortener."];
+  const expectNext = (question: string, type: string, isFollowUp: boolean) => {
+    assert.deepEqual(classifyQuestion(question, asked), { type, isFollowUp }, question);
+    asked.push(question);
+  };
+  expectNext("Okay, why is that?", "system_design", true);
+  expectNext("Can you go a bit deeper?", "system_design", true);
+  expectNext("And what if the database goes down?", "system_design", true);
+  expectNext("What's the time complexity of that?", "coding", true);
+  expectNext("Tell me about a time you failed.", "behavioral", false);
+  expectNext("What was the outcome?", "behavioral", true);
+  expectNext("What would you do differently?", "behavioral", true);
+  expectNext("Why do you want this job?", "general", false);
+
+  // Nothing to follow up on at the start of a session.
+  assert.equal(classifyQuestion("Can you elaborate on that?").isFollowUp, false);
+});
+
+test("the question type shapes the prompt in every style", () => {
+  const prompt = (
+    answerStyle: "cue" | "structure" | "full",
+    questionKind: Parameters<typeof buildSystemPrompt>[0]["questionKind"],
+  ) => buildSystemPrompt({ mode: "interview", answerStyle, questionKind }).systemPrompt;
+
+  for (const style of ["cue", "structure", "full"] as const) {
+    assert.match(prompt(style, { type: "behavioral", isFollowUp: false }), /STAR/);
+    assert.match(prompt(style, { type: "system_design", isFollowUp: true }), /trade-off[^]*FOLLOW-UP/);
+    assert.match(prompt(style, { type: "general", isFollowUp: false }), /one specific story/);
+    assert.doesNotMatch(prompt(style, null), /one specific story|QUESTION TYPE|FOLLOW-UP|\n\n\n/);
+  }
+  assert.match(prompt("structure", { type: "behavioral", isFollowUp: false }), /Situation:.*\nAction:/);
+  assert.match(prompt("structure", { type: "coding", isFollowUp: false }), /Complexity:/);
+  assert.match(prompt("structure", null), /Proof:/);
 });

@@ -56,6 +56,11 @@ function shouldMergeTurns(previous: HistoryTurn | undefined, next: Omit<HistoryT
 
 export type AnswerStyle = "cue" | "structure" | "full";
 
+export type QuestionKind = {
+  type: "behavioral" | "coding" | "system_design" | "general";
+  isFollowUp: boolean;
+};
+
 type InterviewState = {
   isRecording: boolean;
   isConnected: boolean;
@@ -73,6 +78,7 @@ type InterviewState = {
   hasSystemAudio: boolean;
   micTriggersAi: boolean;
   answerStyle: AnswerStyle;
+  questionKind: QuestionKind | null;
 
   start: (sessionId: string) => void;
 
@@ -85,6 +91,8 @@ type InterviewState = {
   setMicTriggersAi: (enabled: boolean) => void;
 
   setAnswerStyle: (style: AnswerStyle) => void;
+
+  setQuestionKind: (kind: QuestionKind | null) => void;
 
   setPartialTranscript: (text: string) => void;
 
@@ -136,6 +144,7 @@ export const useInterviewStore = create<InterviewState>((set) => ({
   hasSystemAudio: false,
   micTriggersAi: false,
   answerStyle: "cue",
+  questionKind: null,
 
   start: (sessionId: string) =>
     set({
@@ -175,6 +184,11 @@ export const useInterviewStore = create<InterviewState>((set) => ({
   setAnswerStyle: (answerStyle: AnswerStyle) =>
     set({
       answerStyle,
+    }),
+
+  setQuestionKind: (questionKind) =>
+    set({
+      questionKind,
     }),
 
   setPartialTranscript: (text) =>
@@ -287,6 +301,8 @@ export const useInterviewStore = create<InterviewState>((set) => ({
 
       history: [],
 
+      questionKind: null,
+
       screenAssistEnabled: false,
 
       screenAnalysis: "",
@@ -331,6 +347,7 @@ if (typeof window !== "undefined") {
         hasSystemAudio: state.hasSystemAudio,
         micTriggersAi: state.micTriggersAi,
         answerStyle: state.answerStyle,
+        questionKind: state.questionKind,
       },
     });
   });

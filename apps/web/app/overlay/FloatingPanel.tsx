@@ -3,6 +3,7 @@
 import { ReactNode, useState, useEffect, useRef } from "react";
 import { useInterviewStore, type AnswerStyle } from "../features/interview/store";
 import AnswerStyleToggle from "../features/interview/AnswerStyleToggle";
+import QuestionBadge from "../features/interview/QuestionBadge";
 import GoalSelect from "../features/goals/GoalSelect";
 import {
   X,
@@ -1009,9 +1010,10 @@ export default function FloatingPanel({
                   <div className="flex items-center justify-between text-[10px] uppercase tracking-wider text-stone-600 mb-1 font-semibold select-none">
                     <span className="flex items-center gap-1.5">
                       <span className="w-1.5 h-1.5 rounded-full bg-stone-400" />
-                      {sessionMode === "meeting" ? "Meeting Speech" : "Spoken Question"}
+                      {sessionMode === "meeting" ? "Meeting Speech" : "Question"}
+                      <QuestionBadge />
                     </span>
-                    <span className="text-[9px] text-stone-400 font-normal">
+                    <span className="text-[9px] text-stone-400 font-normal whitespace-nowrap">
                       {hasSystemAudio ? "System + Mic" : micTriggersAi ? "Mic Practice" : "Mic Active"}
                     </span>
                   </div>

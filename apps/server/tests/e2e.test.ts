@@ -539,6 +539,15 @@ test("goals: PDF import, ownership, grounded answers and answer styles", async (
   assert.match(full.system, /word for word/);
   assert.ok(cue.maxTokens < structure.maxTokens && structure.maxTokens < full.maxTokens);
 
+  const kind = () => client.of("ai.start").at(-1)!.payload.questionKind;
+  assert.match((await ask("Tell me about a time you failed.")).system, /STAR/);
+  assert.deepEqual(kind(), { type: "behavioral", isFollowUp: false });
+  assert.match((await ask("What was the outcome?")).system, /STAR[^]*FOLLOW-UP/);
+  assert.deepEqual(kind(), { type: "behavioral", isFollowUp: true });
+  client.send("session.updateMode", { mode: "meeting" });
+  assert.doesNotMatch((await ask("Design a URL shortener.")).system, /QUESTION TYPE/);
+  assert.equal(kind(), null, "meetings are not classified");
+
   // The live session keeps its copy, and the stored one just loses the link.
   assert.equal((await call(`/api/goals/${goalId}`, { method: "DELETE", token })).status, 200);
   assert.equal(await sessionStatus(session.json.session.id), "ACTIVE");

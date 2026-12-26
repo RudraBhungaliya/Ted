@@ -11,6 +11,7 @@ import { saveTranscript } from "../transcript/service.js";
 import { incrementUsageStats } from "../usage/usage.service.js";
 import { db } from "../../db/client.js";
 import { env } from "../../config/env.js";
+import { classifyQuestion } from "../ai/question-type.js";
 import { forgetQuestions, isDuplicateQuestion } from "../ai/detector.js";
 import { buildGoalContext } from "../goals/context.js";
 const speechFinalTimers = new Map();
@@ -106,10 +107,16 @@ async function triggerAiReply(sessionId) {
     const history = [...session.turns];
     if (history[history.length - 1]?.text === question)
         history.pop();
+    const previousQuestions = history
+        .filter((turn) => turn.role === "user")
+        .map((turn) => turn.text);
+    const questionKind = session.mode === "interview"
+        ? classifyQuestion(question, previousQuestions)
+        : null;
+    session.questionKind = questionKind;
     if (session.goal) {
         // The previous question helps with follow-ups like "Can you go deeper?"
-        const previous = history.filter((turn) => turn.role === "user").at(-1);
-        const goalContext = buildGoalContext(session.goal, question, previous?.text);
+        const goalContext = buildGoalContext(session.goal, question, previousQuestions.at(-1));
         if (goalContext) {
             history.unshift({
                 role: "system",
@@ -129,12 +136,15 @@ async function triggerAiReply(sessionId) {
     const reply = new AbortController();
     activeReplies.set(sessionId, reply);
     realtimeManager.setAiStreaming(sessionId, true);
-    sendToClient(sessionId, REALTIME_EVENTS.ai.start, { sessionId });
+    sendToClient(sessionId, REALTIME_EVENTS.ai.start, {
+        sessionId,
+        questionKind,
+    });
     try {
         const { provider, model } = await streamConversationalReply(question, history, (token) => {
             realtimeManager.appendAiToken(sessionId, token);
             sendToClient(sessionId, REALTIME_EVENTS.ai.token, { sessionId, token });
-        }, { mode: session.mode, answerStyle: session.answerStyle }, reply.signal);
+        }, { mode: session.mode, answerStyle: session.answerStyle, questionKind }, reply.signal);
         const fullAiReply = realtimeManager.finalizeAiTurn(sessionId);
         if (fullAiReply.trim()) {
             await db.aiMessage.create({

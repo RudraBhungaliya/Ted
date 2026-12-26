@@ -63,7 +63,8 @@ function createHandlers(): RealtimeHandlers {
     onAiToken: (token) => {
       useInterviewStore.getState().appendAiToken(token);
     },
-    onAiStart: () => {
+    onAiStart: (questionKind) => {
+      useInterviewStore.getState().setQuestionKind(questionKind);
       useInterviewStore.getState().setAiResponding(true);
       useInterviewStore.getState().clearAiResponse();
       useInterviewStore.getState().setError(null);

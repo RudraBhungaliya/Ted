@@ -1,3 +1,5 @@
+import type { QuestionKind } from "../../features/interview/store";
+
 export const REALTIME_EVENTS = {
   connection: {
     connected: "connection.connected",
@@ -37,5 +39,6 @@ export type RealtimeInboundMessage = {
     speakerName?: string;
     speakerType?: "USER" | "PARTICIPANT" | "AI";
     triggerAi?: boolean;
+    questionKind?: QuestionKind | null;
   };
 };
