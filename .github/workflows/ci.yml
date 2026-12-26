@@ -34,5 +34,8 @@ jobs:
       - name: Typecheck workspace
         run: pnpm typecheck
 
+      - name: Unit tests
+        run: pnpm test
+
       - name: Build all apps
         run: pnpm build

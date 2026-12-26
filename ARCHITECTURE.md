@@ -56,6 +56,12 @@ TED/
 
 # 1. AI Runtime Layer — FastAPI
 
+> **Current state:** the product does not use this layer yet. Realtime audio,
+> transcription and AI answers run inside `apps/server` (`modules/realtime`,
+> `modules/ai`), and no app calls `apps/api`. It is an optional standalone
+> service without authentication, for local use only. The rest of this section
+> describes the intended design.
+
 ## Purpose
 
 The FastAPI runtime acts as:

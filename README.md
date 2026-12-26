@@ -7,7 +7,7 @@
 
 ## 🏗️ System Architecture
 
-Ted operates as a distributed, low-latency monorepo comprising a modern Next.js client, an Electron desktop overlay, a high-performance Fastify platform server, and a stateless Python FastAPI AI execution runtime.
+Ted operates as a distributed, low-latency monorepo comprising a modern Next.js client, an Electron desktop overlay, and a high-performance Fastify platform server that also runs the speech and AI pipelines. An optional standalone Python FastAPI service is included for experiments.
 
 ```mermaid
 graph TD
@@ -26,10 +26,6 @@ graph TD
         RealtimeGW["WebSocket Realtime Gateway"]
         BillingModule["Razorpay Billing & Quota"]
         AnalyticsModule["Session Analytics & Summaries"]
-    end
-    
-    subgraph AIRuntime["🧠 Realtime AI Runtime (FastAPI)"]
-        FastAPIServer["FastAPI Runtime (:8000)"]
         AudioPipeline["STT Pipeline (Deepgram nova-2)"]
         LLMOrchestrator["Streaming LLM (Gemini / Grok)"]
     end
@@ -67,7 +63,7 @@ Ted/
 │   ├── web/                   # Next.js 16 (App Router), React 19, Tailwind CSS v4, Lucide
 │   ├── desktop/               # Electron 30, Vite 5, Always-on-top Transparent Overlay, OCR
 │   ├── server/                # Fastify 5, Prisma ORM, WebSocket Gateway, Razorpay, Redis
-│   └── api/                   # Python FastAPI, Deepgram STT, Grok/OpenAI Runtime
+│   └── api/                   # Optional standalone FastAPI service (Deepgram, Grok)
 │
 ├── docker-compose.yml         # Containerized PostgreSQL 16 & Redis 7
 ├── pnpm-workspace.yaml        # PNPM Monorepo workspace configuration
@@ -182,7 +178,10 @@ NEXT_PUBLIC_API_URL=http://localhost:4000
 NEXT_PUBLIC_WS_URL=ws://localhost:4000/realtime
 ```
 
-#### AI Runtime Service (`apps/api/.env` - Optional)
+#### Desktop App
+Set `WEB_URL` in the shell if the web app does not run on `http://localhost:3000`.
+
+#### Standalone AI Runtime (`apps/api/.env` - Optional)
 ```bash
 cp apps/api/.env.example apps/api/.env
 ```
@@ -219,10 +218,24 @@ In a separate terminal:
 pnpm dev:desktop
 ```
 
-#### Run AI Runtime (Python FastAPI):
+#### Run the standalone AI Runtime (Python FastAPI, optional):
 ```bash
 pnpm dev:api
 ```
+Nothing in the server, web or desktop app calls this service; Ted works without it. It is a separate playground for the Grok and Deepgram pipelines. It has no authentication, so it only listens on `127.0.0.1`. The first start creates `apps/api/.venv` and installs `requirements.txt`.
+
+---
+
+### 6. Testing
+```bash
+# Unit tests: AI JSON parsing, signatures, timeouts, PCM framing
+pnpm test
+
+# End-to-end: real PostgreSQL, Redis and Fastify; mocked Gemini, Grok and Deepgram
+createdb -h localhost -U rudra ted_e2e   # once; the role needs CREATEDB
+pnpm test:e2e
+```
+The end-to-end tests use a database named like the one in `DATABASE_URL` plus `_e2e` (override with `E2E_DATABASE_URL`) and Redis index 15, so development data stays untouched.
 
 ---
 
@@ -235,8 +248,10 @@ pnpm dev:api
 | `pnpm dev:web` | Starts the Next.js development server |
 | `pnpm dev:desktop` | Launches Vite dev server and the Electron desktop application |
 | `pnpm dev:all` | Concurrently starts server, web, and desktop clients |
-| `pnpm dev:api` | Starts the Python FastAPI AI runtime on port 8000 |
+| `pnpm dev:api` | Starts the optional standalone FastAPI service on port 8000 (`API_PORT` to change) |
 | `pnpm build` | Builds server (`tsc`), web (`next build`), and desktop (`vite build`) |
+| `pnpm test` | Runs the unit tests |
+| `pnpm test:e2e` | Runs the end-to-end tests (see Testing) |
 | `pnpm typecheck` | Typechecks all TypeScript projects across the monorepo |
 | `pnpm db:generate` | Generates the Prisma client |
 | `pnpm db:migrate` | Runs Prisma schema migrations |
