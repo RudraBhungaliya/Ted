@@ -1,7 +1,7 @@
 import { authMiddleware } from "../../middleware/auth.js";
 import { BadRequestError } from "../../utils/error.js";
 import { validateSchema } from "../../utils/validate.js";
-import { createGoal, deleteGoal, extractPdfText, goalSchema, listGoals, updateGoal, } from "./goal.service.js";
+import { addDocument, createGoal, deleteDocument, deleteGoal, documentSchema, extractPdfText, goalSchema, listDocuments, listGoals, PDF_LIMITS, updateGoal, } from "./goal.service.js";
 const MAX_PDF_BYTES = 5 * 1024 * 1024;
 export async function goalRoutes(app) {
     // Runs before the body is parsed, so strangers cannot upload files.
@@ -24,10 +24,29 @@ export async function goalRoutes(app) {
         await deleteGoal(request.params.goalId, request.user.userId);
         return { success: true };
     });
+    app.get("/:goalId/documents", async (request) => ({
+        success: true,
+        data: await listDocuments(request.params.goalId, request.user.userId),
+    }));
+    app.post("/:goalId/documents", async (request) => ({
+        success: true,
+        data: await addDocument(request.params.goalId, request.user.userId, validateSchema(documentSchema, request.body)),
+    }));
+    app.delete("/:goalId/documents/:documentId", async (request) => {
+        const { goalId, documentId } = request.params;
+        await deleteDocument(goalId, documentId, request.user.userId);
+        return { success: true };
+    });
     app.post("/extract-pdf", { bodyLimit: MAX_PDF_BYTES }, async (request) => {
         if (!Buffer.isBuffer(request.body)) {
             throw new BadRequestError("Upload a PDF file.");
         }
-        return { success: true, data: { text: await extractPdfText(request.body) } };
+        const limits = request.query.for === "document"
+            ? PDF_LIMITS.document
+            : PDF_LIMITS.goal;
+        return {
+            success: true,
+            data: { text: await extractPdfText(request.body, limits) },
+        };
     });
 }

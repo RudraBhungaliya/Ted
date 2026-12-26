@@ -1,4 +1,5 @@
 import { db } from "../../db/client.js";
+import { buildKnowledgeIndex } from "../goals/knowledge.js";
 const SAME_ROLE_MERGE_WINDOW_MS = 30_000;
 function normalizeWords(text) {
     return text
@@ -76,7 +77,7 @@ class RealtimeManager {
         const session = await db.session.findUnique({
             where: { id: sessionId },
             include: {
-                goal: true,
+                goal: { include: { documents: { orderBy: { createdAt: "asc" } } } },
                 transcripts: {
                     orderBy: {
                         createdAt: "asc",
@@ -133,6 +134,7 @@ class RealtimeManager {
             micTriggersAi: false,
             answerStyle: "cue",
             goal: session.goal,
+            knowledge: buildKnowledgeIndex(session.goal?.documents ?? []),
             questionKind: null,
         });
         return true;

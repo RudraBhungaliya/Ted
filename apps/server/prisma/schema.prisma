@@ -199,7 +199,29 @@ model Goal {
 
   sessions Session[]
 
+  documents KnowledgeDocument[]
+
   @@index([userId])
+}
+
+/// Reference text that Ted looks facts up in, such as a pricing sheet
+model KnowledgeDocument {
+  id String @id @default(cuid())
+
+  goalId String
+
+  title String
+
+  text String @db.Text
+
+  /// Characters in `text`, to list documents without loading them
+  length Int
+
+  createdAt DateTime @default(now())
+
+  goal Goal @relation(fields: [goalId], references: [id], onDelete: Cascade)
+
+  @@index([goalId])
 }
 
 model Session {

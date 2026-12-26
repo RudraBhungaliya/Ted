@@ -22,6 +22,9 @@ const { buildGoalContext, selectRelevantText, splitIntoChunks } = await import(
   "../src/modules/goals/context.js"
 );
 
+const { buildKnowledgeContext, buildKnowledgeIndex, findPassages, splitIntoPassages } =
+  await import("../src/modules/goals/knowledge.js");
+
 const { classifyQuestion } = await import("../src/modules/ai/question-type.js");
 const { buildSystemPrompt } = await import("../src/modules/ai/prompts.js");
 
@@ -356,4 +359,45 @@ test("coaching: tracks pace and length of one answer at a time", () => {
   });
   clearCoaching("s");
   assert.equal(getSpeakingTotals("s"), null);
+});
+
+test("knowledge: finds the passage that answers a question", () => {
+  const filler = Array.from(
+    { length: 200 },
+    (_, i) => `## Release ${i}\n\nVersion ${i} improves the dashboard for every customer and fixes export bugs.`,
+  ).join("\n\n");
+  const index = buildKnowledgeIndex([
+    { title: "changelog.md", text: filler },
+    {
+      title: "pricing_2027.pdf",
+      text: "## Team plan\n\nCosts $29 per seat each month.\n\n## Enterprise plan\n\nCosts $79 per seat each month, with a 15% discount for annual billing.\n\n## Security\n\nData is encrypted at rest with AES-256. We are SOC 2 Type II certified.",
+    },
+  ])!;
+  const best = (question: string, previous?: string) =>
+    findPassages(index, question, previous)[0]?.text ?? "";
+
+  assert.match(best("How much is the enterprise plan?"), /^## Enterprise plan\n.*\$79/);
+  assert.match(best("Are you SOC 2 certified?"), /SOC 2/);
+  assert.match(best("And with annual billing?", "How much is the enterprise plan?"), /15%/);
+  assert.equal(findPassages(index, "Hello there, nice to meet you").length, 0);
+
+  const context = buildKnowledgeContext(index, "What does the enterprise plan cost?");
+  assert.match(context, /\[pricing_2027\.pdf\]/);
+  assert.ok(context.length < 6000);
+  assert.match(buildKnowledgeContext(index, "Hello"), /Nothing in the documents/);
+  const small = buildKnowledgeIndex([{ title: "data.md", text: "Retention: 30 days." }])!;
+  assert.match(buildKnowledgeContext(small, "How long do you store things?"), /30 days/);
+  assert.equal(buildKnowledgeIndex([]), null);
+});
+
+test("knowledge: passages are short and keep their heading", () => {
+  const passages = splitIntoPassages(
+    `# Refunds\n\n${"Refunds take five days to arrive. ".repeat(80)}\n\n# Empty\n\n# Support\n\nOpen all day.`,
+  );
+  assert.ok(passages.length > 3);
+  for (const passage of passages.slice(0, -1)) {
+    assert.ok(passage.startsWith("# Refunds"));
+    assert.ok(passage.length <= 950);
+  }
+  assert.equal(passages.at(-1), "# Support\nOpen all day.");
 });

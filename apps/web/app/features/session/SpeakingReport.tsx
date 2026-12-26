@@ -83,10 +83,10 @@ export default function SpeakingReport({
       </h2>
       <p className="text-xs text-stone-500 mt-0.5 mb-4">
         {previous
-          ? `Measured from your microphone. "Before" is the average of your previous ${
+          ? `Measured from your microphone. "Before" is ${
               previous.sessions === 1
-                ? "session"
-                : `${previous.sessions} sessions`
+                ? "your previous session"
+                : `the average of your previous ${previous.sessions} sessions`
             }.`
           : "Measured from your microphone. Later sessions are compared with this one."}
       </p>

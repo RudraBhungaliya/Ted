@@ -14,6 +14,7 @@ import { env } from "../../config/env.js";
 import { classifyQuestion } from "../ai/question-type.js";
 import { forgetQuestions, isDuplicateQuestion } from "../ai/detector.js";
 import { buildGoalContext } from "../goals/context.js";
+import { buildKnowledgeContext } from "../goals/knowledge.js";
 import { clearCoaching } from "./coaching.js";
 const speechFinalTimers = new Map();
 const activeReplies = new Map();
@@ -132,6 +133,13 @@ async function triggerAiReply(sessionId) {
                 timestamp: Date.now(),
             });
         }
+    }
+    if (session.knowledge) {
+        history.unshift({
+            role: "system",
+            text: buildKnowledgeContext(session.knowledge, question, previousQuestions.at(-1)),
+            timestamp: Date.now(),
+        });
     }
     const screenContext = session.screenContext.trim();
     if (screenContext) {

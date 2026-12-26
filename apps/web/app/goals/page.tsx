@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { FileUp, Plus, Trash2 } from "lucide-react";
 import Navbar from "../components/common/Navbar";
+import GoalDocuments from "../features/goals/GoalDocuments";
 import {
   goalsApi,
   setSelectedGoalId,
@@ -171,7 +172,7 @@ export default function GoalsPage() {
         <h1 className="text-3xl font-bold tracking-tight">Goals</h1>
         <p className="text-stone-500 text-sm mt-1 mb-8 max-w-2xl">
           Create one per job or meeting. Ted uses the parts that fit each
-          question, so answers mention your real projects and numbers.
+          question, so answers use your real projects, prices and numbers.
         </p>
 
         {!goals ? (
@@ -203,6 +204,7 @@ export default function GoalsPage() {
               </button>
             </nav>
 
+            <div>
             <form
               onSubmit={(e) => {
                 e.preventDefault();
@@ -304,6 +306,15 @@ export default function GoalsPage() {
                 apply to sessions you start afterwards.
               </p>
             </form>
+            {editingId ? (
+              <GoalDocuments key={editingId} goalId={editingId} />
+            ) : (
+              <p className="mt-4 px-1 text-sm text-stone-500">
+                Save the goal to add documents, such as product docs or a
+                pricing sheet.
+              </p>
+            )}
+            </div>
           </div>
         )}
         {!goals && notice && (

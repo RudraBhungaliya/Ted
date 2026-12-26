@@ -5,7 +5,7 @@ const STOP_WORDS = new Set(`a about an and any are as at be been but by can coul
   had has have how i in is it its just me more my of on or our so some tell
   that the their them then there these they this to up us was we were what
   when where which who why will with would you your`.split(/\s+/));
-function tokenize(text) {
+export function tokenize(text) {
     return (text.toLowerCase().match(/[\p{L}\p{N}][\p{L}\p{N}+#.]*/gu) ?? [])
         .map((word) => word.replace(/\.+$/, ""))
         .filter((word) => word.length > 1 && !STOP_WORDS.has(word))

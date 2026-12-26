@@ -2,6 +2,7 @@ import { WebSocket } from "ws";
 import { SessionState } from "./types.js";
 import type { ConversationTurn } from "../ai/types.js";
 import { db } from "../../db/client.js";
+import { buildKnowledgeIndex } from "../goals/knowledge.js";
 
 const SAME_ROLE_MERGE_WINDOW_MS = 30_000;
 
@@ -103,7 +104,7 @@ class RealtimeManager {
     const session = await db.session.findUnique({
       where: { id: sessionId },
       include: {
-        goal: true,
+        goal: { include: { documents: { orderBy: { createdAt: "asc" } } } },
         transcripts: {
           orderBy: {
             createdAt: "asc",
@@ -170,6 +171,7 @@ class RealtimeManager {
       micTriggersAi: false,
       answerStyle: "cue",
       goal: session.goal,
+      knowledge: buildKnowledgeIndex(session.goal?.documents ?? []),
       questionKind: null,
     });
 

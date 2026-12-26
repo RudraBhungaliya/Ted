@@ -16,7 +16,7 @@ const STOP_WORDS = new Set(
   when where which who why will with would you your`.split(/\s+/),
 );
 
-function tokenize(text: string): string[] {
+export function tokenize(text: string): string[] {
   return (text.toLowerCase().match(/[\p{L}\p{N}][\p{L}\p{N}+#.]*/gu) ?? [])
     .map((word) => word.replace(/\.+$/, ""))
     .filter((word) => word.length > 1 && !STOP_WORDS.has(word))

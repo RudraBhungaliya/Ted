@@ -555,6 +555,57 @@ test("goals: PDF import, ownership, grounded answers and answer styles", async (
   await until(() => client.closeCode !== null && mocks.deepgram.open.size === 0);
 });
 
+test("knowledge: documents are private, limited and used in answers", async () => {
+  const [user, stranger] = await Promise.all([signup("docs"), signup("docs-other")]);
+  const { token } = user;
+  const goal = async (auth: string, title: string) =>
+    (await call("/api/goals", { token: auth, body: { title } })).json.data.id as string;
+  const [goalId, otherGoalId] = [await goal(token, "Acme sales"), await goal(token, "Other")];
+  const path = `/api/goals/${goalId}/documents`;
+  const add = (body: object, auth: string | undefined = token) => call(path, { token: auth, body });
+
+  assert.equal((await call(path)).status, 401);
+  assert.equal((await call(path, { token: stranger.token })).status, 403);
+  assert.equal((await add({ title: "x", text: "y" }, stranger.token)).status, 403);
+  assert.equal((await add({ title: "x", text: " \0 " })).status, 400);
+  assert.equal((await add({ title: "x", text: "a".repeat(100_001) })).status, 400);
+
+  const added = await add({ title: "pricing.md", text: "# Enterprise\n\nCosts $79 per seat each month." });
+  assert.equal(added.status, 200, added.json.message);
+  assert.equal(added.json.data.text, undefined, "the list does not carry the text");
+  const documentPath = `${path}/${added.json.data.id}`;
+  for (const [target, auth, status] of [
+    [documentPath, stranger.token, 403],
+    [`/api/goals/${otherGoalId}/documents/${added.json.data.id}`, token, 404],
+  ] as const) {
+    assert.equal((await call(target, { method: "DELETE", token: auth })).status, status);
+  }
+
+  // Parallel uploads cannot get past the limit.
+  const rest = await Promise.all(
+    Array.from({ length: 12 }, (_, i) => add({ title: `d${i}`, text: `Note ${i} about holidays` })),
+  );
+  assert.equal(rest.filter((r) => r.status === 200).length, 9);
+  assert.equal((await call(path, { token })).json.data.length, 10);
+
+  const session = await call("/api/session/create", { token, body: { mode: "MEETING", goalId } });
+  const client = await connect(token, session.json.session.id);
+  const ask = async (text: string) => {
+    const done = client.of("ai.end").length;
+    client.send("ai.prompt", { text });
+    await until(() => client.of("ai.end").length > done);
+    return JSON.stringify(mocks.stats.lastGeminiBody.systemInstruction);
+  };
+  assert.match(await ask("What does the enterprise plan cost?"), /\[pricing\.md\].*\$79 per seat/);
+  const unknown = await ask("Zebra?");
+  assert.match(unknown, /NEVER guess/);
+  client.send("session.end");
+  await until(() => client.closeCode !== null && mocks.deepgram.open.size === 0);
+
+  assert.equal((await call(documentPath, { method: "DELETE", token })).status, 200);
+  assert.equal((await call(`/api/goals/${goalId}`, { method: "DELETE", token })).status, 200);
+});
+
 test("screen: solves a coding problem over the live session", async () => {
   const [user, stranger] = await Promise.all([signup("solve"), signup("solve-other")]);
   const id = await createSession(user);

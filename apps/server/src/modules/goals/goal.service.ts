@@ -10,19 +10,32 @@ import {
 
 const MAX_GOALS = 20;
 const MAX_TEXT_LENGTH = 30_000;
-const MAX_PDF_PAGES = 20;
+const MAX_DOCUMENTS = 10;
+const MAX_DOCUMENT_LENGTH = 100_000;
+
+export const PDF_LIMITS = {
+  goal: { pages: 20, length: MAX_TEXT_LENGTH },
+  document: { pages: 150, length: MAX_DOCUMENT_LENGTH },
+};
 
 // PostgreSQL text cannot hold NUL characters, which some PDFs contain.
-const longText = z
-  .string()
-  .max(MAX_TEXT_LENGTH)
-  .transform((text) => text.replaceAll("\0", "").trim());
+const cleanText = (maxLength: number) =>
+  z
+    .string()
+    .max(maxLength)
+    .transform((text) => text.replaceAll("\0", "").trim());
+const longText = cleanText(MAX_TEXT_LENGTH);
 
 export const goalSchema = z.object({
   title: z.string().trim().min(1, "Enter a title").max(120),
   resume: longText.default(""),
   jobDescription: longText.default(""),
   stories: longText.default(""),
+});
+
+export const documentSchema = z.object({
+  title: z.string().trim().min(1, "Enter a title").max(120),
+  text: cleanText(MAX_DOCUMENT_LENGTH).refine(Boolean, "The document is empty"),
 });
 
 export type GoalInput = z.infer<typeof goalSchema>;
@@ -68,8 +81,61 @@ export async function deleteGoal(goalId: string, userId: string) {
   await db.goal.delete({ where: { id: goalId } });
 }
 
+const DOCUMENT_INFO = {
+  id: true,
+  title: true,
+  length: true,
+  createdAt: true,
+} as const;
+
+export async function listDocuments(goalId: string, userId: string) {
+  await getOwnedGoal(goalId, userId);
+  return db.knowledgeDocument.findMany({
+    where: { goalId },
+    select: DOCUMENT_INFO,
+    orderBy: { createdAt: "asc" },
+  });
+}
+
+export async function addDocument(
+  goalId: string,
+  userId: string,
+  { title, text }: z.infer<typeof documentSchema>,
+) {
+  await getOwnedGoal(goalId, userId);
+  return db.$transaction(async (tx) => {
+    await lockUser(tx, userId);
+    if (
+      (await tx.knowledgeDocument.count({ where: { goalId } })) >= MAX_DOCUMENTS
+    ) {
+      throw new BadRequestError(
+        `A goal can hold up to ${MAX_DOCUMENTS} documents. Remove one first.`,
+      );
+    }
+    return tx.knowledgeDocument.create({
+      data: { goalId, title, text, length: text.length },
+      select: DOCUMENT_INFO,
+    });
+  });
+}
+
+export async function deleteDocument(
+  goalId: string,
+  documentId: string,
+  userId: string,
+) {
+  await getOwnedGoal(goalId, userId);
+  const { count } = await db.knowledgeDocument.deleteMany({
+    where: { id: documentId, goalId },
+  });
+  if (count === 0) throw new NotFoundError("Document not found");
+}
+
 /** Reads the text of a PDF. The file itself is not stored. */
-export async function extractPdfText(file: Buffer): Promise<string> {
+export async function extractPdfText(
+  file: Buffer,
+  limits: { pages: number; length: number },
+): Promise<string> {
   if (!file.subarray(0, 1024).includes("%PDF-")) {
     throw new BadRequestError("This file is not a PDF.");
   }
@@ -78,9 +144,9 @@ export async function extractPdfText(file: Buffer): Promise<string> {
   try {
     const pdf = await getDocumentProxy(new Uint8Array(file));
     try {
-      if (pdf.numPages > MAX_PDF_PAGES) {
+      if (pdf.numPages > limits.pages) {
         throw new BadRequestError(
-          `The PDF has ${pdf.numPages} pages. The limit is ${MAX_PDF_PAGES}.`,
+          `The PDF has ${pdf.numPages} pages. The limit is ${limits.pages}.`,
         );
       }
       const pages = (await extractText(pdf, { mergePages: false })).text;
@@ -100,5 +166,10 @@ export async function extractPdfText(file: Buffer): Promise<string> {
       "This PDF contains no text, only images. Paste the text instead.",
     );
   }
-  return text.slice(0, MAX_TEXT_LENGTH);
+  if (text.length > limits.length) {
+    throw new BadRequestError(
+      `This PDF has ${text.length.toLocaleString("en-US")} characters of text. The limit is ${limits.length.toLocaleString("en-US")}. Split it, or paste the parts you need.`,
+    );
+  }
+  return text;
 }

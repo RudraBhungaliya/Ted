@@ -97,6 +97,7 @@ Runs alongside video conferencing applications, code editors, and browsers. Feat
 
 ### 5. Personal Goals & Answer Styles
 - A **goal** holds a resume, job description and stories (pasted or imported from PDF). Ted adds the parts that match each question to the prompt.
+- A goal can also hold **documents** such as product docs or a pricing sheet. In a sales or team meeting, Ted looks facts up there and offers to follow up when they hold no answer.
 - Switch between **Cue** (three talking points), **Structure** (approach, proof, result) and **Full** (a complete spoken answer) during a session.
 - Interview questions are recognised as **behavioral**, **coding**, **system design** or **follow-up**, which changes what the answer covers (STAR, complexity, trade-offs).
 - **Cmd/Ctrl+Shift+S** solves the coding problem on the screen your pointer is on: approach, code and complexity. The desktop app only claims the shortcut during a session.
