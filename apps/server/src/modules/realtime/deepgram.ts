@@ -3,12 +3,18 @@ import { env } from "../../config/env.js";
 import { REALTIME_EVENTS } from "./events.js";
 import {
   appendInterviewerSegment,
+  emitCoaching,
   emitPartialTranscript,
   emitSpeechFinal,
   emitTranscriptEvent,
   trackUserSpeech,
 } from "./transcript.js";
 import { realtimeManager } from "./manager.js";
+import {
+  removeHesitations,
+  trackAnswer,
+  trackInterviewerSpeech,
+} from "./coaching.js";
 import { saveTranscript } from "../transcript/service.js";
 
 /** Turns an API URL such as https://api.deepgram.com/v1 into its ws origin. */
@@ -30,6 +36,78 @@ const deepgram = createClient(env.DEEPGRAM_API_KEY || "not_configured", {
 const KEEP_ALIVE_INTERVAL_MS = 5000;
 const STABLE_CONNECTION_MS = 30_000;
 const MAX_FAILURES = 4;
+const CHECK_TIMEOUT_MS = 5000;
+
+const LIVE_OPTIONS = {
+  model: "nova-2",
+  language: "en-US",
+  smart_format: true,
+  interim_results: true,
+  punctuate: true,
+  // Deepgram drops "um" and "uh" otherwise. The coaching counts them, and
+  // removeHesitations() takes them out of everything else.
+  filler_words: true,
+  endpointing: Number(env.DEEPGRAM_ENDPOINTING_MS) || 160,
+  encoding: "linear16",
+  sample_rate: 16000,
+  channels: 2,
+  multichannel: true,
+};
+
+export type DeepgramCheck =
+  | { ok: true; latencyMs: number }
+  | { ok: false; message: string };
+
+/** Opens a stream like a session does and measures how long that takes. */
+export function checkDeepgramConnection(): Promise<DeepgramCheck> {
+  if (!env.DEEPGRAM_API_KEY) {
+    return Promise.resolve({
+      ok: false,
+      message: "DEEPGRAM_API_KEY is not configured on the server.",
+    });
+  }
+
+  return new Promise((resolve) => {
+    const startedAt = Date.now();
+    const connection = deepgram.listen.live(LIVE_OPTIONS);
+    let settled = false;
+
+    const finish = (result: DeepgramCheck) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(result);
+      try {
+        connection.disconnect();
+      } catch {
+        // Ignore close errors
+      }
+    };
+    const fail = () =>
+      finish({
+        ok: false,
+        message:
+          "The speech service refused the connection. Check DEEPGRAM_API_KEY.",
+      });
+
+    const timer = setTimeout(
+      () =>
+        finish({ ok: false, message: "The speech service did not respond." }),
+      CHECK_TIMEOUT_MS,
+    );
+    connection.on(LiveTranscriptionEvents.Open, () =>
+      finish({ ok: true, latencyMs: Date.now() - startedAt }),
+    );
+    connection.on(LiveTranscriptionEvents.Error, fail);
+    connection.on(LiveTranscriptionEvents.Close, fail);
+  });
+}
+
+/** Seconds between the start of the first and the end of the last word. */
+function getSpokenSeconds(words?: Array<{ start: number; end: number }>) {
+  if (!words?.length) return 0;
+  return words[words.length - 1]!.end - words[0]!.start;
+}
 
 interface DeepgramSession {
   connection: ReturnType<ReturnType<typeof createClient>["listen"]["live"]>;
@@ -67,18 +145,7 @@ export function initializeDeepgramSession(sessionId: string) {
     return;
   }
 
-  const connection = deepgram.listen.live({
-    model: "nova-2",
-    language: "en-US",
-    smart_format: true,
-    interim_results: true,
-    punctuate: true,
-    endpointing: Number(env.DEEPGRAM_ENDPOINTING_MS) || 160,
-    encoding: "linear16",
-    sample_rate: 16000,
-    channels: 2,
-    multichannel: true,
-  });
+  const connection = deepgram.listen.live(LIVE_OPTIONS);
 
   const sessionState: DeepgramSession = {
     connection,
@@ -111,12 +178,26 @@ export function initializeDeepgramSession(sessionId: string) {
 
   const handleTranscript = async (data: any) => {
     const channelAlternatives = data.channel?.alternatives?.[0];
-    const text = channelAlternatives?.transcript?.trim();
+    const spokenText = channelAlternatives?.transcript?.trim() ?? "";
+    const text = removeHesitations(spokenText);
     const isFinal = Boolean(data.is_final);
     const channelIndex = getChannelIndex(data);
     const currentSession = realtimeManager.getSession(sessionId);
     const isMeetingMode = currentSession?.mode === "meeting";
     const micTriggersAi = Boolean(currentSession?.micTriggersAi);
+
+    if (spokenText && channelIndex === 0) {
+      emitCoaching(
+        sessionId,
+        trackAnswer(sessionId, {
+          text: spokenText,
+          isFinal,
+          spokenSeconds: getSpokenSeconds(channelAlternatives.words),
+        }),
+      );
+    } else if (isFinal && channelIndex === 1) {
+      trackInterviewerSpeech(sessionId, text);
+    }
 
     if (!text) {
       if (data.speech_final && (channelIndex === 1 || micTriggersAi)) {

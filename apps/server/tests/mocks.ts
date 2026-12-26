@@ -96,8 +96,9 @@ export async function startMocks() {
     open: new Set<WebSocket>(),
     urls: [] as URL[],
     receivedBytes: 0,
+    refuse: false,
     /** Sends a final transcript on the newest open stream. */
-    say(channel: 0 | 1, transcript: string) {
+    say(channel: 0 | 1, transcript: string, words?: Array<{ start: number; end: number }>) {
       const socket = [...deepgram.open].at(-1);
       socket!.send(
         JSON.stringify({
@@ -105,12 +106,12 @@ export async function startMocks() {
           channel_index: [channel, 2],
           is_final: true,
           speech_final: true,
-          channel: { alternatives: [{ transcript }] },
+          channel: { alternatives: [{ transcript, words }] },
         }),
       );
     },
   };
-  const wss = new WebSocketServer({ server });
+  const wss = new WebSocketServer({ server, verifyClient: () => !deepgram.refuse });
   wss.on("connection", (socket, req) => {
     deepgram.open.add(socket);
     deepgram.urls.push(new URL(req.url!, "ws://mock"));

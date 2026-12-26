@@ -1,5 +1,12 @@
 import type { QuestionKind } from "../../features/interview/store";
 
+/** Mirrors apps/server/src/modules/realtime/coaching.ts. */
+export type CoachingUpdate = {
+  elapsedMs: number;
+  wordsPerMinute: number | null;
+  fillers: number;
+};
+
 export const REALTIME_EVENTS = {
   connection: {
     connected: "connection.connected",
@@ -18,6 +25,9 @@ export const REALTIME_EVENTS = {
   transcript: {
     partial: "transcript.partial",
     final: "transcript.final",
+  },
+  coaching: {
+    update: "coaching.update",
   },
   ai: {
     start: "ai.start",
@@ -40,5 +50,6 @@ export type RealtimeInboundMessage = {
     speakerType?: "USER" | "PARTICIPANT" | "AI";
     triggerAi?: boolean;
     questionKind?: QuestionKind | null;
+    coaching?: CoachingUpdate;
   };
 };

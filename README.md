@@ -100,6 +100,8 @@ Runs alongside video conferencing applications, code editors, and browsers. Feat
 - Switch between **Cue** (three talking points), **Structure** (approach, proof, result) and **Full** (a complete spoken answer) during a session.
 - Interview questions are recognised as **behavioral**, **coding**, **system design** or **follow-up**, which changes what the answer covers (STAR, complexity, trade-offs).
 - **Cmd/Ctrl+Shift+S** solves the coding problem on your screen: approach, code and complexity. The desktop app only claims the shortcut during a session.
+- An **audio check** before each session shows whether Ted hears your microphone and your computer, and how fast speech recognition connects.
+- **Live coaching** at the bottom of the overlay shows the length, pace and filler words of your current answer.
 
 ### 6. Subscription & Quota Enforcement
 - Tiered subscription plans (Monthly and Yearly Premium).

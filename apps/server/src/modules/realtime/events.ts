@@ -15,6 +15,9 @@ export const REALTIME_EVENTS = {
     partial: "transcript.partial",
     final: "transcript.final",
   },
+  coaching: {
+    update: "coaching.update",
+  },
   ai: {
     start: "ai.start",
     end: "ai.end",

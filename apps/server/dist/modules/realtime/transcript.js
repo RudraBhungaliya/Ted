@@ -14,6 +14,7 @@ import { env } from "../../config/env.js";
 import { classifyQuestion } from "../ai/question-type.js";
 import { forgetQuestions, isDuplicateQuestion } from "../ai/detector.js";
 import { buildGoalContext } from "../goals/context.js";
+import { clearCoaching } from "./coaching.js";
 const speechFinalTimers = new Map();
 const activeReplies = new Map();
 const QUESTION_COMMIT_DEBOUNCE_MS = Math.max(80, Number(env.AI_RESPONSE_DEBOUNCE_MS) || 150);
@@ -32,6 +33,13 @@ export function clearTranscriptState(sessionId) {
     activeReplies.get(sessionId)?.abort(new Error("Session ended"));
     activeReplies.delete(sessionId);
     forgetQuestions(sessionId);
+    clearCoaching(sessionId);
+}
+export function emitCoaching(sessionId, update) {
+    sendToClient(sessionId, REALTIME_EVENTS.coaching.update, {
+        sessionId,
+        coaching: update,
+    });
 }
 export function emitPartialTranscript(sessionId, text, speakerName) {
     sendToClient(sessionId, REALTIME_EVENTS.transcript.partial, {

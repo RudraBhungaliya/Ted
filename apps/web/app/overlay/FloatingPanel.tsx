@@ -4,6 +4,8 @@ import { ReactNode, useState, useEffect, useRef } from "react";
 import { useInterviewStore, type AnswerStyle } from "../features/interview/store";
 import AnswerStyleToggle from "../features/interview/AnswerStyleToggle";
 import AnswerText from "../components/ui/AnswerText";
+import AudioCheck from "../features/interview/AudioCheck";
+import CoachingBar from "../features/interview/CoachingBar";
 import QuestionBadge from "../features/interview/QuestionBadge";
 import GoalSelect from "../features/goals/GoalSelect";
 import {
@@ -25,11 +27,12 @@ import {
   solveScreenProblem,
   type ScreenCaptureLoop,
 } from "../lib/screen/capture";
+import type { AudioEngine } from "../lib/realtime/audio";
 import { billingApi } from "../lib/api/endpoints";
 
 type Props = {
   children?: ReactNode;
-  onStart: () => void;
+  onStart: (audio: AudioEngine) => void;
   onStop: () => void;
   onSetMode?: (mode: "interview" | "meeting") => void;
   onToggleMicTrigger?: (enabled: boolean) => void;
@@ -37,7 +40,7 @@ type Props = {
   onSendPrompt?: (text: string) => void;
 };
 
-type SessionPhase = "idle" | "mode-selection" | "active";
+type SessionPhase = "idle" | "mode-selection" | "audio-check" | "active";
 
 export default function FloatingPanel({
   children,
@@ -667,6 +670,11 @@ export default function FloatingPanel({
   };
 
   const handleSelectMode = (mode: "interview" | "meeting") => {
+    onSetMode?.(mode);
+    setPhase("audio-check");
+  };
+
+  const handleStartSession = (audio: AudioEngine) => {
     let finalUrl = targetUrl.trim();
     if (finalUrl) {
       if (!/^https?:\/\//i.test(finalUrl)) {
@@ -678,8 +686,7 @@ export default function FloatingPanel({
       }
     }
 
-    if (onSetMode) onSetMode(mode);
-    onStart();
+    onStart(audio);
     setPhase("active");
   };
 
@@ -727,8 +734,8 @@ export default function FloatingPanel({
     );
   }
 
-  // Phase 2: Force selection of Session Mode prior to calling onStart
-  if (phase === "mode-selection") {
+  // Phase 2: Choose the session mode, then check the audio
+  if (phase === "mode-selection" || phase === "audio-check") {
     return (
       <div
         ref={panelRef}
@@ -764,13 +771,24 @@ export default function FloatingPanel({
 
           <div className="mb-5 text-center">
             <h3 className="text-base font-bold text-stone-900 tracking-tight mb-1">
-              Choose Session Mode
+              {phase === "audio-check" ? "Audio Check" : "Choose Session Mode"}
             </h3>
             <p className="text-xs text-stone-500 max-w-[240px] leading-relaxed">
-              Select how you would like Ted to assist your conversation today.
+              {phase === "audio-check"
+                ? "Make sure Ted can hear both sides before you start."
+                : "Select how you would like Ted to assist your conversation today."}
             </p>
           </div>
 
+          {phase === "audio-check" ? (
+            <div className="w-full max-w-[300px]">
+              <AudioCheck
+                onStart={handleStartSession}
+                onCancel={() => setPhase("mode-selection")}
+              />
+            </div>
+          ) : (
+          <>
           <GoalSelect className="w-full max-w-[260px] mb-3" />
 
           <div className="flex flex-col gap-3 w-full max-w-[260px]">
@@ -804,6 +822,8 @@ export default function FloatingPanel({
               </div>
             </button>
           </div>
+          </>
+          )}
         </div>
       </div>
     );
@@ -1151,6 +1171,8 @@ export default function FloatingPanel({
               </button>
             </form>
           )}
+
+          <CoachingBar />
 
           {/* Hidden children */}
           <div className="hidden">{children}</div>

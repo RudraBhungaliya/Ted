@@ -1,5 +1,6 @@
 "use client";
 
+import AudioCheck from "./features/interview/AudioCheck";
 import GoalSelect from "./features/goals/GoalSelect";
 import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
@@ -16,6 +17,7 @@ export default function Home() {
   const [user, setUser] = useState<any>(null);
   const [authLoading, setAuthLoading] = useState(true);
   const [showModeModal, setShowModeModal] = useState(false);
+  const [isCheckingAudio, setIsCheckingAudio] = useState(false);
   const [isDesktop, setIsDesktop] = useState(false);
 
   useEffect(() => {
@@ -286,8 +288,27 @@ export default function Home() {
 
       {/* Mode Selection Modal */}
       {showModeModal && (
-        <div className="fixed inset-0 z-50 bg-stone-900/40 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-[60] bg-stone-900/40 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="w-full max-w-md bg-white border border-stone-200 rounded-3xl p-6 sm:p-8 shadow-xl">
+            {isCheckingAudio ? (
+              <>
+                <h2 className="text-xl font-bold text-stone-900 mb-1">
+                  Audio Check
+                </h2>
+                <p className="text-stone-500 text-xs mb-6 leading-relaxed">
+                  Make sure Ted can hear both sides before you start.
+                </p>
+                <AudioCheck
+                  onStart={(audio) => {
+                    setIsCheckingAudio(false);
+                    setShowModeModal(false);
+                    void handleStart(audio);
+                  }}
+                  onCancel={() => setIsCheckingAudio(false)}
+                />
+              </>
+            ) : (
+              <>
             <h2 className="text-xl font-bold text-stone-900 mb-1">
               Choose Session Mode
             </h2>
@@ -301,8 +322,7 @@ export default function Home() {
               <button
                 onClick={() => {
                   handleSetMode("interview");
-                  setShowModeModal(false);
-                  handleStart();
+                  setIsCheckingAudio(true);
                 }}
                 className="w-full p-4 rounded-2xl border border-stone-200 hover:border-orange-300 hover:bg-orange-50/40 text-left transition-all cursor-pointer group"
               >
@@ -322,8 +342,7 @@ export default function Home() {
               <button
                 onClick={() => {
                   handleSetMode("meeting");
-                  setShowModeModal(false);
-                  handleStart();
+                  setIsCheckingAudio(true);
                 }}
                 className="w-full p-4 rounded-2xl border border-stone-200 hover:border-emerald-300 hover:bg-emerald-50/40 text-left transition-all cursor-pointer group"
               >
@@ -349,6 +368,8 @@ export default function Home() {
                 Cancel
               </button>
             </div>
+              </>
+            )}
           </div>
         </div>
       )}

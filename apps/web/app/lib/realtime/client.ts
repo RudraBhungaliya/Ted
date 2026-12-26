@@ -1,6 +1,10 @@
 import { REALTIME_CONFIG } from "../constants";
 import { AudioEngine, type AudioStartResult } from "./audio";
-import { REALTIME_EVENTS, type RealtimeInboundMessage } from "./event";
+import {
+  REALTIME_EVENTS,
+  type CoachingUpdate,
+  type RealtimeInboundMessage,
+} from "./event";
 import {
   useInterviewStore,
   type AnswerStyle,
@@ -20,6 +24,7 @@ export type RealtimeHandlers = {
   onAiToken: (token: string) => void;
   onAiStart: (questionKind: QuestionKind | null) => void;
   onAiEnd: () => void;
+  onCoaching: (update: CoachingUpdate) => void;
   onStatus: (message: string) => void;
   onError: (message: string) => void;
   onConnectionChange: (connected: boolean) => void;
@@ -37,7 +42,6 @@ const FINAL_CLOSE_CODES = new Set([1000, 4000, 4401, 4403]);
 
 export class RealtimeClient {
   private socket: WebSocket | null = null;
-  private readonly audioEngine = new AudioEngine();
   private reconnectAttempts = 0;
   private reconnectTimer: number | null = null;
   private finished = false;
@@ -45,6 +49,8 @@ export class RealtimeClient {
   constructor(
     private readonly sessionId: string,
     private readonly handlers: RealtimeHandlers,
+    /** May already be capturing, after the audio check. */
+    private readonly audioEngine = new AudioEngine(),
   ) {}
 
   /** Resolves once the server has accepted the session. */
@@ -139,6 +145,9 @@ export class RealtimeClient {
         if (isFinal && payload?.triggerAi) handlers.onStatus("Thinking");
         break;
       }
+      case REALTIME_EVENTS.coaching.update:
+        if (payload?.coaching) handlers.onCoaching(payload.coaching);
+        break;
       case REALTIME_EVENTS.ai.start:
         handlers.onAiStart(payload?.questionKind ?? null);
         handlers.onStatus("Answering");

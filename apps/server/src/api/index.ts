@@ -14,6 +14,8 @@ import { transcriptRoute } from "../modules/transcript/transcript.route.js";
 
 import { goalRoutes } from "../modules/goals/goal.route.js";
 
+import { audioCheckRoute } from "../modules/realtime/audio-check.route.js";
+
 import { realtimeGateway } from "../modules/realtime/gateway.js";
 
 export async function registerRoutes(app: FastifyInstance) {
@@ -57,6 +59,10 @@ export async function registerRoutes(app: FastifyInstance) {
 
   await app.register(goalRoutes, {
     prefix: "/api/goals",
+  });
+
+  await app.register(audioCheckRoute, {
+    prefix: "/api/audio",
   });
 
   await realtimeGateway(app);

@@ -617,6 +617,57 @@ test("screen: solves a coding problem over the live session", async () => {
   await until(() => client.closeCode !== null && mocks.deepgram.open.size === 0);
 });
 
+test("audio check: measures the speech service or says what is wrong", async () => {
+  const user = await signup("audio-check");
+  const check = (token?: string, api = API) =>
+    call("/api/audio/check", { method: "POST", token, api });
+
+  assert.equal((await check()).status, 401);
+  const { transcription } = (await check(user.token)).json;
+  assert.equal(transcription.ok, true);
+  assert.ok(transcription.latencyMs >= 0 && transcription.latencyMs < 2000);
+  await until(() => mocks.deepgram.open.size === 0);
+
+  mocks.deepgram.refuse = true;
+  const refused = await check(user.token);
+  mocks.deepgram.refuse = false;
+  assert.equal(refused.status, 200);
+  assert.equal(refused.json.transcription.ok, false);
+  assert.match(refused.json.transcription.message, /DEEPGRAM_API_KEY/);
+});
+
+test("coaching: counts fillers and keeps them out of the transcript", async () => {
+  const user = await signup("coaching");
+  const id = await createSession(user);
+  const client = await connect(user.token, id);
+  await until(() => mocks.deepgram.open.size === 1);
+
+  mocks.deepgram.say(0, "Um, I would use a queue, uh, here.", [
+    { start: 10, end: 10.4 },
+    { start: 15.5, end: 16 },
+  ]);
+  await until(() => client.of("coaching.update").length === 1);
+  assert.deepEqual(client.of("coaching.update")[0]!.payload.coaching, {
+    elapsedMs: 6000,
+    wordsPerMinute: 60,
+    fillers: 2,
+  });
+  await until(() => client.of("transcript.final").length === 1);
+  assert.equal(client.of("transcript.final")[0]!.payload.text, "I would use a queue, here.");
+
+  // The interviewer is not coached, and the question ends the answer.
+  mocks.deepgram.say(1, "Um, what happens when it fails?");
+  await until(() => client.of("ai.end").length === 1);
+  assert.equal(client.of("coaching.update").length, 1);
+  assert.equal(mocks.stats.lastGeminiBody.contents.at(-1).parts[0].text, "What happens when it fails?");
+  mocks.deepgram.say(0, "It retries.", [{ start: 30, end: 31 }]);
+  await until(() => client.of("coaching.update").length === 2);
+  assert.equal(client.of("coaching.update")[1]!.payload.coaching.elapsedMs, 1000);
+
+  client.send("session.end");
+  await until(() => client.closeCode !== null && mocks.deepgram.open.size === 0);
+});
+
 test("realtime: rejects unauthenticated and foreign sockets", async () => {
   const [owner, stranger] = await Promise.all([signup("ws-owner"), signup("ws-stranger")]);
   const id = await createSession(owner);
@@ -641,7 +692,7 @@ test("realtime: audio framing, one answer per question, clean teardown", async (
   const params = Object.fromEntries(mocks.deepgram.urls.at(-1)!.searchParams);
   assert.equal(mocks.deepgram.urls.at(-1)!.pathname, "/v1/listen");
   for (const [key, value] of Object.entries({
-    model: "nova-2", encoding: "linear16", sample_rate: "16000", channels: "2", multichannel: "true",
+    model: "nova-2", encoding: "linear16", sample_rate: "16000", channels: "2", multichannel: "true", filler_words: "true",
   })) {
     assert.equal(params[key], value, key);
   }

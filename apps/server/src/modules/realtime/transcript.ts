@@ -21,6 +21,7 @@ import type {
   ScreenInput,
 } from "../ai/types.js";
 import type { SessionState } from "./types.js";
+import { clearCoaching, type CoachingUpdate } from "./coaching.js";
 
 const speechFinalTimers = new Map<string, NodeJS.Timeout>();
 const activeReplies = new Map<string, AbortController>();
@@ -45,6 +46,14 @@ export function clearTranscriptState(sessionId: string) {
   activeReplies.get(sessionId)?.abort(new Error("Session ended"));
   activeReplies.delete(sessionId);
   forgetQuestions(sessionId);
+  clearCoaching(sessionId);
+}
+
+export function emitCoaching(sessionId: string, update: CoachingUpdate) {
+  sendToClient(sessionId, REALTIME_EVENTS.coaching.update, {
+    sessionId,
+    coaching: update,
+  });
 }
 
 export function emitPartialTranscript(

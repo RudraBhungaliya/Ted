@@ -14,7 +14,7 @@ const { verifyPaymentSignature, verifyWebhookSignature } = await import(
 );
 const { isAllowedOrigin } = await import("../src/config/cors.js");
 const { isPlaceholder } = await import("../src/config/env.js");
-const { encodeStereoPcm16, StreamResampler } = await import(
+const { encodeStereoPcm16, measureLevels, StreamResampler } = await import(
   "../../web/app/lib/realtime/pcm.js"
 );
 
@@ -24,6 +24,9 @@ const { buildGoalContext, selectRelevantText, splitIntoChunks } = await import(
 
 const { classifyQuestion } = await import("../src/modules/ai/question-type.js");
 const { buildSystemPrompt } = await import("../src/modules/ai/prompts.js");
+
+const { countFillers, removeHesitations, trackAnswer, trackInterviewerSpeech, clearCoaching } =
+  await import("../src/modules/realtime/coaching.js");
 
 const schema = z.object({ headline: z.string() });
 const expected = { headline: "Two Sum" };
@@ -305,4 +308,45 @@ test("the question type shapes the prompt in every style", () => {
   assert.match(prompt("structure", { type: "behavioral", isFollowUp: false }), /Situation:.*\nAction:/);
   assert.match(prompt("structure", { type: "coding", isFollowUp: false }), /Complexity:/);
   assert.match(prompt("structure", null), /Proof:/);
+});
+
+test("audio check: levels are measured per channel", () => {
+  const { mic, system } = measureLevels(
+    encodeStereoPcm16(new Float32Array(100).fill(0.5), new Float32Array(100)),
+  );
+  assert.ok(Math.abs(mic - 0.5) < 0.001);
+  assert.equal(system, 0);
+  assert.deepEqual(measureLevels(new ArrayBuffer(0)), { mic: 0, system: 0 });
+});
+
+test("coaching: fillers are counted, hesitations are removed from the text", () => {
+  for (const [text, count, cleaned] of [
+    ["Um, I think, uh, it works.", 2, "I think, it works."],
+    ["So, like, we moved it, you know, to Redis.", 2, null],
+    ["I like tools like Redis, like you said. Do you know, I mean it.", 0, null],
+    ["Uh-huh, the album and the umbrella", 0, null],
+    ["Um.", 1, ""],
+    ["Ummm, uhh what is a deadlock?", 2, "What is a deadlock?"],
+  ] as const) {
+    assert.equal(countFillers(text), count, text);
+    assert.equal(removeHesitations(text), cleaned ?? text);
+  }
+});
+
+test("coaching: tracks pace and length of one answer at a time", () => {
+  const say = (now: number, words: number, spokenSeconds: number, isFinal = true) =>
+    trackAnswer("s", { text: "word ".repeat(words), isFinal, spokenSeconds }, now);
+
+  // Interim results move the timer, but their words are not counted twice.
+  assert.deepEqual(say(102_000, 5, 2, false), { elapsedMs: 2000, wordsPerMinute: null, fillers: 0 });
+  assert.equal(say(104_000, 10, 4).wordsPerMinute, null, "too short to tell");
+  // The two seconds of silence in between do not slow the pace down.
+  assert.deepEqual(say(110_000, 10, 4), { elapsedMs: 10_000, wordsPerMinute: 150, fillers: 0 });
+
+  trackInterviewerSpeech("s", "Right, I see.");
+  assert.equal(say(112_000, 2, 1).elapsedMs, 12_000, "a short remark changes nothing");
+  trackInterviewerSpeech("s", "And how did you test it?");
+  assert.equal(say(118_000, 4, 2).elapsedMs, 2000, "a question starts a new answer");
+  assert.equal(say(140_000, 4, 2).elapsedMs, 2000, "so does a long silence");
+  clearCoaching("s");
 });

@@ -61,6 +61,14 @@ export type QuestionKind = {
   isFollowUp: boolean;
 };
 
+/** How the user speaks in the current answer. Times are Date.now() values. */
+export type Coaching = {
+  startedAt: number;
+  lastSpokenAt: number;
+  wordsPerMinute: number | null;
+  fillers: number;
+};
+
 type InterviewState = {
   isRecording: boolean;
   isConnected: boolean;
@@ -79,6 +87,7 @@ type InterviewState = {
   micTriggersAi: boolean;
   answerStyle: AnswerStyle;
   questionKind: QuestionKind | null;
+  coaching: Coaching | null;
 
   start: (sessionId: string) => void;
 
@@ -93,6 +102,8 @@ type InterviewState = {
   setAnswerStyle: (style: AnswerStyle) => void;
 
   setQuestionKind: (kind: QuestionKind | null) => void;
+
+  setCoaching: (coaching: Coaching) => void;
 
   setPartialTranscript: (text: string) => void;
 
@@ -145,6 +156,7 @@ export const useInterviewStore = create<InterviewState>((set) => ({
   micTriggersAi: false,
   answerStyle: "cue",
   questionKind: null,
+  coaching: null,
 
   start: (sessionId: string) =>
     set({
@@ -189,6 +201,11 @@ export const useInterviewStore = create<InterviewState>((set) => ({
   setQuestionKind: (questionKind) =>
     set({
       questionKind,
+    }),
+
+  setCoaching: (coaching) =>
+    set({
+      coaching,
     }),
 
   setPartialTranscript: (text) =>
@@ -303,6 +320,8 @@ export const useInterviewStore = create<InterviewState>((set) => ({
 
       questionKind: null,
 
+      coaching: null,
+
       screenAssistEnabled: false,
 
       screenAnalysis: "",
@@ -348,6 +367,7 @@ if (typeof window !== "undefined") {
         micTriggersAi: state.micTriggersAi,
         answerStyle: state.answerStyle,
         questionKind: state.questionKind,
+        coaching: state.coaching,
       },
     });
   });

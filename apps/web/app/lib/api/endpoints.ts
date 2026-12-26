@@ -10,6 +10,17 @@ export const authApi = {
   me: () => apiClient.get<{ success: boolean; data: { userId: string; email: string; fullName?: string } }>("/auth/me"),
 };
 
+export type TranscriptionCheck =
+  | { ok: true; latencyMs: number }
+  | { ok: false; message: string };
+
+export const realtimeApi = {
+  checkAudio: () =>
+    apiClient.post<{ success: boolean; transcription: TranscriptionCheck }>(
+      "/audio/check",
+    ),
+};
+
 export const billingApi = {
   getPlans: () => apiClient.get<any>("/billing/plans"),
 

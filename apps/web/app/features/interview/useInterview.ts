@@ -2,6 +2,7 @@ import {
   RealtimeClient,
   type RealtimeHandlers,
 } from "../../lib/realtime/client";
+import type { AudioEngine } from "../../lib/realtime/audio";
 import { createSession, endSession } from "../session/api";
 import { useInterviewStore, type AnswerStyle } from "./store";
 
@@ -81,6 +82,15 @@ function createHandlers(): RealtimeHandlers {
         useInterviewStore.getState().clearAiResponse();
       }
     },
+    onCoaching: ({ elapsedMs, wordsPerMinute, fillers }) => {
+      const now = Date.now();
+      useInterviewStore.getState().setCoaching({
+        startedAt: now - elapsedMs,
+        lastSpokenAt: now,
+        wordsPerMinute,
+        fillers,
+      });
+    },
     onStatus: (status) => {
       useInterviewStore.getState().setStatus(status);
     },
@@ -99,8 +109,10 @@ function createHandlers(): RealtimeHandlers {
 
 let isStarting = false;
 
-async function startInterview() {
+/** `audio` is the capture that the audio check has already started. */
+async function startInterview(audio?: AudioEngine) {
   if (isStarting || useInterviewStore.getState().isRecording) {
+    audio?.stop();
     return;
   }
   isStarting = true;
@@ -122,7 +134,7 @@ async function startInterview() {
     useInterviewStore.getState().clear();
     useInterviewStore.getState().start(sessionId);
 
-    client = new RealtimeClient(sessionId, createHandlers());
+    client = new RealtimeClient(sessionId, createHandlers(), audio);
     activeClient = client;
 
     await client.connect();
@@ -143,6 +155,7 @@ async function startInterview() {
 
     console.error("Interview start failed", err);
     client?.disconnect();
+    audio?.stop(); // Without a client, nobody else does
     activeClient = null;
     if (sessionId) await endSession(sessionId).catch(() => {});
 
