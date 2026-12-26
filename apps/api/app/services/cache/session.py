@@ -11,7 +11,7 @@ from app.services.cache.repository import (
 )
 
 class SessionCacheService :
-    async def save_trasnscript(
+    async def save_transcript(
         self,
         session_id : str,
         transcript : str

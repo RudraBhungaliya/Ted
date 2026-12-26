@@ -10,12 +10,13 @@ class ConnectionManager :
         await websocket.accept()
         self.connections[session_id] = websocket
     
-    def disconnect(self, session_id : str) : 
-        if session_id in self.connections :
-            del self.connections[session_id]
-            
-        if session_id in self.transcripts :
-            del self.transcripts[session_id]
+    def disconnect(self, session_id : str, websocket : WebSocket) :
+        # A client that reconnected already owns this session id.
+        if self.connections.get(session_id) is not websocket :
+            return
+
+        del self.connections[session_id]
+        self.transcripts.pop(session_id, None)
         
     async def send_json(self, session_id : str, data : dict) :
         websocket = self.connections.get(session_id)

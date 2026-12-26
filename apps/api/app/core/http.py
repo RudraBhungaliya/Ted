@@ -1,9 +1,11 @@
+from typing import Optional
+
 import httpx
 from app.core.logging import logger
 
 class HTTPClientManager :
     def __init__(self) :
-        self.client : httpx.AsyncClient | None = None
+        self.client : Optional[httpx.AsyncClient] = None
         
     async def connect(self) :
         logger.info("Initializing HTTP client connection...")

@@ -1,11 +1,11 @@
 from pydantic import BaseModel
-from typing import Optional
+from typing import Literal, Optional
 
 class AudioChunkMetadata(BaseModel) :
     session_id : str
     chunk_index : int
     mime_type : str
-    size : int | None = None
+    size : Optional[int] = None
 
 class TranscriptChunk(BaseModel) :
     type : Literal[
@@ -16,7 +16,7 @@ class TranscriptChunk(BaseModel) :
     
     data : str
 
-class AudioSession(BaseMode) :
+class AudioSession(BaseModel) :
     session_id : str
     connected : bool = False
     transcript : str = ""

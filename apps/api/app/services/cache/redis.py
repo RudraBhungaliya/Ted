@@ -1,3 +1,5 @@
+from typing import Optional
+
 import redis.asyncio as redis
 
 from app.core.settings import settings
@@ -5,7 +7,7 @@ from app.core.logging import logger
 
 class RedisManager :
     def __init__(self) :
-        self.client :  redis.Redis | None = None
+        self.client :  Optional[redis.Redis] = None
         
     async def connect(self) :
         logger.info("Connecting to Redis...")

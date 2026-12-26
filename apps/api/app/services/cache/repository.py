@@ -1,3 +1,5 @@
+from typing import Optional
+
 from app.services.cache.redis import (
     redis_manager
 )
@@ -14,7 +16,7 @@ class CacheRepository :
         self,
         key : str,
         value : str,
-        ttl : int | None = None
+        ttl : Optional[int] = None
     ) :
         client = redis_manager.get_client()
         
@@ -31,4 +33,4 @@ class CacheRepository :
         client = redis_manager.get_client()
         await client.delete(key)
         
-cache_reppository = CacheRepository()
+cache_repository = CacheRepository()

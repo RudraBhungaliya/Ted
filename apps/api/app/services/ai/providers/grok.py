@@ -1,3 +1,5 @@
+from typing import Optional
+
 from app.core.http import http_manager
 from app.core.logging import logger
 from app.core.settings import settings
@@ -10,7 +12,7 @@ class GrokProvider(BaseLLMProvider) :
     async def generate_response(
         self,
         prompt : str,
-        system_prompt : str | None = None,
+        system_prompt : Optional[str] = None,
         temperature : float = 0.7,
     ) -> str :
         

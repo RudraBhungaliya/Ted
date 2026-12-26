@@ -1,9 +1,9 @@
 from pydantic import BaseModel
-from typing import Optional
+from typing import Literal, Optional
 
 class StreamQueryRequest(BaseModel) :
     query : str
-    session_id : str | None = None
+    session_id : Optional[str] = None
 
 class StreamChunkResponse(BaseModel) :
     type : Literal[

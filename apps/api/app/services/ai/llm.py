@@ -1,3 +1,5 @@
+from typing import Optional
+
 from collections.abc import AsyncGenerator
 from app.services.ai.providers.grok import GrokProvider
 
@@ -11,7 +13,7 @@ class LLMService:
     async def generate_response(
         self,
         prompt: str,
-        system_prompt: str | None = None,
+        system_prompt: Optional[str] = None,
         temperature: float = 0.7,
     ) -> str:
 
