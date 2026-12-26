@@ -20,6 +20,10 @@ export default function LoginPage() {
         setError("Google authentication failed. Please try again or sign in with your email.");
       } else if (err === "no_code") {
         setError("No authorization code received from Google.");
+      } else if (err === "invalid_state") {
+        setError("Your Google sign-in link expired. Please try again.");
+      } else if (err === "email_not_verified") {
+        setError("Your Google email address is not verified. Verify it with Google and try again.");
       }
     }
   }, []);

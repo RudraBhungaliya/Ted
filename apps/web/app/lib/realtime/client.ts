@@ -1,310 +1,251 @@
 import { REALTIME_CONFIG } from "../constants";
-import { AudioEngine } from "./audio";
+import { AudioEngine, type AudioStartResult } from "./audio";
 import { REALTIME_EVENTS, type RealtimeInboundMessage } from "./event";
 import { useInterviewStore } from "../../features/interview/store";
 
-type TranscriptHandler = (
-  text: string,
-  isFinal: boolean,
-  meta?: {
-    speakerName?: string;
-    speakerType?: "USER" | "PARTICIPANT" | "AI";
-    triggerAi?: boolean;
-  },
-) => void;
-type AiTokenHandler = (token: string) => void;
-type StatusHandler = (message: string) => void;
-type ErrorHandler = (message: string) => void;
+export type RealtimeHandlers = {
+  onTranscript: (
+    text: string,
+    isFinal: boolean,
+    meta?: {
+      speakerName?: string;
+      speakerType?: "USER" | "PARTICIPANT" | "AI";
+      triggerAi?: boolean;
+    },
+  ) => void;
+  onAiToken: (token: string) => void;
+  onAiStart: () => void;
+  onAiEnd: () => void;
+  onStatus: (message: string) => void;
+  onError: (message: string) => void;
+  onConnectionChange: (connected: boolean) => void;
+  /** The session is over and will not reconnect. Not called by disconnect(). */
+  onClosed: () => void;
+};
+
+const CONNECT_TIMEOUT_MS = 8000;
+const MAX_RECONNECT_ATTEMPTS = 5;
+const MAX_RECONNECT_DELAY_MS = 4000;
+
+// Closes that the server means: session ended (1000), replaced by a newer
+// connection (4000), not signed in (4401), session rejected (4403).
+const FINAL_CLOSE_CODES = new Set([1000, 4000, 4401, 4403]);
 
 export class RealtimeClient {
   private socket: WebSocket | null = null;
-  private audioEngine = new AudioEngine();
-  private sessionId: string | null = null;
-  private streaming = false;
-  private manualDisconnect = false;
+  private readonly audioEngine = new AudioEngine();
   private reconnectAttempts = 0;
-  private maxReconnectAttempts = 5;
+  private reconnectTimer: number | null = null;
+  private finished = false;
 
-  async connect(
-    sessionId: string,
-    onTranscript: TranscriptHandler,
-    onAiToken: AiTokenHandler,
-    onAiStart: () => void,
-    onAiEnd: () => void,
-    onStatus?: StatusHandler,
-    onError?: ErrorHandler,
-  ): Promise<void> {
-    this.disconnect();
-    this.manualDisconnect = false;
-    this.sessionId = sessionId;
+  constructor(
+    private readonly sessionId: string,
+    private readonly handlers: RealtimeHandlers,
+  ) {}
 
-    await new Promise<void>((resolve, reject) => {
-      let wsUrl = REALTIME_CONFIG.WS_URL;
-      if (typeof window !== "undefined") {
-        const token = localStorage.getItem("authToken");
-        if (token) {
-          const sep = wsUrl.includes("?") ? "&" : "?";
-          wsUrl = `${wsUrl}${sep}token=${encodeURIComponent(token)}`;
-        }
+  /** Resolves once the server has accepted the session. */
+  connect(): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      let wsUrl: string = REALTIME_CONFIG.WS_URL;
+      const token = localStorage.getItem("authToken");
+      if (token) {
+        const sep = wsUrl.includes("?") ? "&" : "?";
+        wsUrl = `${wsUrl}${sep}token=${encodeURIComponent(token)}`;
       }
 
       const socket = new WebSocket(wsUrl);
-      this.socket = socket;
       socket.binaryType = "arraybuffer";
+      this.socket = socket;
 
-      const connectionTimeout = window.setTimeout(() => {
-        if (socket.readyState !== WebSocket.OPEN) {
-          reject(new Error("Realtime WebSocket connection timed out."));
-          socket.close();
-        }
-      }, 8000);
+      let accepted = false;
+      let serverError: string | null = null;
+
+      const timeout = window.setTimeout(() => {
+        serverError = "Realtime connection timed out.";
+        socket.close();
+      }, CONNECT_TIMEOUT_MS);
 
       socket.onopen = () => {
         const { sessionMode, micTriggersAi } = useInterviewStore.getState();
-        socket.send(
-          JSON.stringify({
-            event: REALTIME_EVENTS.session.start,
-            payload: { sessionId, mode: sessionMode, micTriggersAi },
-          }),
-        );
+        this.sendTo(socket, REALTIME_EVENTS.session.start, {
+          mode: sessionMode,
+          micTriggersAi,
+        });
       };
 
       socket.onmessage = (message) => {
-        if (message.data instanceof ArrayBuffer) {
+        if (typeof message.data !== "string" || this.finished) return;
+
+        const inbound = JSON.parse(message.data) as RealtimeInboundMessage;
+
+        if (inbound.event === REALTIME_EVENTS.connection.connected) {
+          window.clearTimeout(timeout);
+          accepted = true;
+          this.reconnectAttempts = 0;
+          this.handlers.onConnectionChange(true);
+          this.handlers.onStatus("Listening");
+          resolve();
           return;
         }
-
-        const inbound = JSON.parse(message.data as string) as RealtimeInboundMessage;
-
-        switch (inbound.event) {
-          case REALTIME_EVENTS.connection.connected:
-            window.clearTimeout(connectionTimeout);
-            onStatus?.("Listening");
-            resolve();
-            break;
-          case REALTIME_EVENTS.connection.error:
-            window.clearTimeout(connectionTimeout);
-            this.streaming = false;
-            onError?.(inbound.payload?.message ?? "Realtime connection failed.");
-            reject(
-              new Error(inbound.payload?.message ?? "Realtime connection failed."),
-            );
-            break;
-          case REALTIME_EVENTS.transcript.partial:
-            onTranscript(inbound.payload?.text ?? "", false, {
-              speakerName: inbound.payload?.speakerName,
-              speakerType: inbound.payload?.speakerType,
-              triggerAi: inbound.payload?.triggerAi,
-            });
-            break;
-          case REALTIME_EVENTS.transcript.final:
-            onTranscript(inbound.payload?.text ?? "", true, {
-              speakerName: inbound.payload?.speakerName,
-              speakerType: inbound.payload?.speakerType,
-              triggerAi: inbound.payload?.triggerAi,
-            });
-            if (inbound.payload?.triggerAi) {
-              onStatus?.("Thinking");
-            }
-            break;
-          case REALTIME_EVENTS.ai.start:
-            onAiStart();
-            onStatus?.("Answering");
-            break;
-          case REALTIME_EVENTS.ai.token:
-            onAiToken(inbound.payload?.token ?? "");
-            break;
-          case REALTIME_EVENTS.ai.end:
-            onAiEnd();
-            onStatus?.("Listening");
-            break;
-          case REALTIME_EVENTS.ai.error:
-            onAiEnd();
-            onStatus?.("Error");
-            onError?.(inbound.payload?.message ?? "AI response failed.");
-            break;
-          case REALTIME_EVENTS.ai.interrupt:
-            onAiEnd();
-            onStatus?.("Listening");
-            break;
+        if (inbound.event === REALTIME_EVENTS.connection.error) {
+          serverError = inbound.payload?.message ?? "Realtime connection failed.";
+          this.handlers.onError(serverError);
+          return;
         }
+        this.handleSessionEvent(inbound);
       };
 
-      socket.onerror = () => {
-        window.clearTimeout(connectionTimeout);
-        reject(new Error("Realtime WebSocket failed."));
-      };
+      // Runs after every kind of failure, so `onerror` needs no handler.
+      socket.onclose = (event) => {
+        window.clearTimeout(timeout);
+        reject(new Error(serverError ?? "Realtime connection failed."));
 
-      socket.onclose = () => {
-        onStatus?.("Disconnected");
+        if (this.finished || this.socket !== socket) return;
+        this.socket = null;
+        this.handlers.onConnectionChange(false);
         if (useInterviewStore.getState().isAiResponding) {
-          onAiEnd();
+          this.handlers.onAiEnd();
         }
 
-        if (!this.manualDisconnect && this.sessionId && this.streaming) {
-          console.warn("WebSocket closed unexpectedly. Triggering reconnect...");
-          this.reconnect(
-            onTranscript,
-            onAiToken,
-            onAiStart,
-            onAiEnd,
-            onStatus,
-            onError,
-          );
-        }
+        const isFinal = FINAL_CLOSE_CODES.has(event.code);
+        const isReconnecting = this.reconnectAttempts > 0;
+        // The caller of the first connect() handles its rejection itself.
+        if (!accepted && !isReconnecting) return;
+
+        if (isFinal) this.finish();
+        else this.scheduleReconnect();
       };
     });
   }
 
-  private reconnect(
-    onTranscript: TranscriptHandler,
-    onAiToken: AiTokenHandler,
-    onAiStart: () => void,
-    onAiEnd: () => void,
-    onStatus?: StatusHandler,
-    onError?: ErrorHandler,
-  ) {
-    if (this.reconnectAttempts >= this.maxReconnectAttempts) {
-      console.error("Max reconnect attempts reached. Stopping session.");
-      onStatus?.("Error");
-      onError?.("Connection lost. Please restart your session.");
-      this.disconnect();
+  private handleSessionEvent({ event, payload }: RealtimeInboundMessage) {
+    const { handlers } = this;
+
+    switch (event) {
+      case REALTIME_EVENTS.transcript.partial:
+      case REALTIME_EVENTS.transcript.final: {
+        const isFinal = event === REALTIME_EVENTS.transcript.final;
+        handlers.onTranscript(payload?.text ?? "", isFinal, {
+          speakerName: payload?.speakerName,
+          speakerType: payload?.speakerType,
+          triggerAi: payload?.triggerAi,
+        });
+        if (isFinal && payload?.triggerAi) handlers.onStatus("Thinking");
+        break;
+      }
+      case REALTIME_EVENTS.ai.start:
+        handlers.onAiStart();
+        handlers.onStatus("Answering");
+        break;
+      case REALTIME_EVENTS.ai.token:
+        handlers.onAiToken(payload?.token ?? "");
+        break;
+      case REALTIME_EVENTS.ai.end:
+      case REALTIME_EVENTS.ai.interrupt:
+        handlers.onAiEnd();
+        handlers.onStatus("Listening");
+        break;
+      case REALTIME_EVENTS.ai.error:
+        handlers.onAiEnd();
+        handlers.onStatus("Error");
+        handlers.onError(payload?.message ?? "AI response failed.");
+        break;
+      case REALTIME_EVENTS.session.end:
+        this.finish();
+        break;
+    }
+  }
+
+  /**
+   * Audio capture keeps running while reconnecting: chunks are dropped until
+   * the new socket is open. Restarting it would show the screen-share prompt
+   * again, which browsers reject without a user gesture.
+   */
+  private scheduleReconnect() {
+    if (this.reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
+      this.handlers.onError("Connection lost. Please restart your session.");
+      this.finish();
       return;
     }
 
-    this.reconnectAttempts++;
-    const delay = Math.min(1000 * Math.pow(2, this.reconnectAttempts), 10000);
-    onStatus?.("Reconnecting");
+    const delay = Math.min(
+      1000 * 2 ** this.reconnectAttempts,
+      MAX_RECONNECT_DELAY_MS,
+    );
+    this.reconnectAttempts += 1;
+    this.handlers.onStatus("Reconnecting");
 
-    setTimeout(async () => {
-      try {
-        if (!this.sessionId || this.manualDisconnect) return;
-        await this.connect(
-          this.sessionId,
-          onTranscript,
-          onAiToken,
-          onAiStart,
-          onAiEnd,
-          onStatus,
-          onError,
-        );
-        this.reconnectAttempts = 0;
-        await this.startStreaming();
-      } catch (err) {
-        console.error("Reconnection attempt failed:", err);
-        this.reconnect(
-          onTranscript,
-          onAiToken,
-          onAiStart,
-          onAiEnd,
-          onStatus,
-          onError,
-        );
-      }
+    this.reconnectTimer = window.setTimeout(() => {
+      // A failed attempt schedules the next one from its close handler.
+      this.connect().catch((err) => {
+        console.warn("Reconnection attempt failed:", err);
+      });
     }, delay);
   }
 
-  async startStreaming(): Promise<{ hasSystemAudio: boolean }> {
-    if (!this.socket || this.socket.readyState !== WebSocket.OPEN) {
-      throw new Error("Realtime socket is not connected.");
+  async startStreaming(): Promise<AudioStartResult> {
+    if (this.finished) {
+      throw new Error("Realtime session has ended.");
     }
-
-    if (this.streaming) {
-      return { hasSystemAudio: useInterviewStore.getState().hasSystemAudio };
-    }
-
-    this.streaming = true;
 
     const result = await this.audioEngine.start((chunk) => {
-      if (!this.socket || this.socket.readyState !== WebSocket.OPEN) {
-        return;
+      if (this.socket?.readyState === WebSocket.OPEN) {
+        this.socket.send(chunk);
       }
-
-      this.socket.send(chunk.buffer as ArrayBuffer);
     });
 
     useInterviewStore.getState().setHasSystemAudio(result.hasSystemAudio);
     return result;
   }
 
-  stopStreaming(): void {
-    if (!this.streaming) {
-      return;
-    }
-
-    this.streaming = false;
-    this.audioEngine.stop();
+  /** Ends the session and releases the socket, microphone and screen share. */
+  disconnect(): void {
+    this.shutDown();
   }
 
-  disconnect(): void {
-    this.manualDisconnect = true;
-    this.stopStreaming();
+  private finish() {
+    if (this.finished) return;
+    this.shutDown();
+    this.handlers.onStatus("Disconnected");
+    this.handlers.onClosed();
+  }
 
-    if (this.socket && this.sessionId) {
-      try {
-        this.socket.send(
-          JSON.stringify({
-            event: REALTIME_EVENTS.session.end,
-            payload: { sessionId: this.sessionId },
-          }),
-        );
-      } catch {
-        // Socket may already be closed.
-      }
-    }
-
+  private shutDown() {
+    this.finished = true;
+    if (this.reconnectTimer !== null) window.clearTimeout(this.reconnectTimer);
+    this.audioEngine.stop();
+    this.send(REALTIME_EVENTS.session.end);
     this.socket?.close();
     this.socket = null;
-    this.sessionId = null;
   }
 
   updateMode(mode: "interview" | "meeting"): void {
-    if (this.socket && this.socket.readyState === WebSocket.OPEN && this.sessionId) {
-      try {
-        this.socket.send(
-          JSON.stringify({
-            event: REALTIME_EVENTS.session.updateMode,
-            payload: {
-              sessionId: this.sessionId,
-              mode,
-            },
-          }),
-        );
-      } catch (err) {
-        console.error("Failed to send mode update", err);
-      }
-    }
+    this.send(REALTIME_EVENTS.session.updateMode, { mode });
   }
 
   updateConfig(config: { micTriggersAi: boolean }): void {
-    if (this.socket && this.socket.readyState === WebSocket.OPEN && this.sessionId) {
-      try {
-        this.socket.send(
-          JSON.stringify({
-            event: REALTIME_EVENTS.session.updateConfig,
-            payload: {
-              sessionId: this.sessionId,
-              ...config,
-            },
-          }),
-        );
-      } catch (err) {
-        console.error("Failed to send config update", err);
-      }
-    }
+    this.send(REALTIME_EVENTS.session.updateConfig, config);
   }
 
   sendManualPrompt(text: string): void {
-    if (this.socket && this.socket.readyState === WebSocket.OPEN && this.sessionId) {
-      this.socket.send(
-        JSON.stringify({
-          event: REALTIME_EVENTS.ai.prompt,
-          payload: {
-            sessionId: this.sessionId,
-            text,
-          },
-        }),
-      );
-    }
+    this.send(REALTIME_EVENTS.ai.prompt, { text });
+  }
+
+  private send(event: string, payload: Record<string, unknown> = {}) {
+    if (this.socket) this.sendTo(this.socket, event, payload);
+  }
+
+  private sendTo(
+    socket: WebSocket,
+    event: string,
+    payload: Record<string, unknown>,
+  ) {
+    if (socket.readyState !== WebSocket.OPEN) return;
+    socket.send(
+      JSON.stringify({
+        event,
+        payload: { sessionId: this.sessionId, ...payload },
+      }),
+    );
   }
 }

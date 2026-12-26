@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { getApiOrigin } from "../../../lib/api/client";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -34,7 +35,30 @@ const SESSION_CONFIG = {
   },
 };
 
-export async function POST() {
+/** This route spends the server's OpenAI credit, so it needs a signed-in user. */
+async function isSignedIn(request: Request): Promise<boolean> {
+  const headers = new Headers();
+  for (const name of ["cookie", "authorization"]) {
+    const value = request.headers.get(name);
+    if (value) headers.set(name, value);
+  }
+
+  try {
+    const response = await fetch(`${getApiOrigin()}/api/auth/me`, {
+      headers,
+      cache: "no-store",
+    });
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function POST(request: Request) {
+  if (!(await isSignedIn(request))) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
   const apiKey = process.env.OPENAI_API_KEY;
 
   if (!apiKey) {

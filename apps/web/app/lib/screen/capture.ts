@@ -54,9 +54,13 @@ export async function acquireScreenShareStream(audio = false) {
   } finally {
     screenSharePrompt = null;
   }
-  screenShareConsumers = 1;
+  screenShareConsumers += 1;
 
-  const audioTracks = screenShareStream.getAudioTracks();
+  // Both callers of a shared prompt get here; only the first sets up tracks.
+  if (screenShareConsumers > 1) return screenShareStream;
+
+  const stream = screenShareStream;
+  const audioTracks = stream.getAudioTracks();
   console.log("[ScreenCapture] Stream acquired. Audio tracks:", audioTracks.length);
 
   if (audio && audioTracks.length === 0) {
@@ -65,13 +69,13 @@ export async function acquireScreenShareStream(audio = false) {
     );
   }
 
-  screenShareStream.getTracks().forEach((track) => {
+  stream.getTracks().forEach((track) => {
     track.addEventListener("ended", () => {
-      releaseScreenShareStream(true);
+      if (screenShareStream === stream) releaseScreenShareStream(true);
     });
   });
 
-  return screenShareStream;
+  return stream;
 }
 
 export function releaseScreenShareStream(force = false) {
@@ -146,7 +150,12 @@ export async function analyzeDesktopScreenNow(options: {
     const capture = (await desktopControls.captureScreenContext()) as {
       imageDataUrl?: string;
       ocrText?: string;
+      error?: string;
     } | null;
+
+    if (capture?.error) {
+      throw new Error(capture.error);
+    }
 
     if (capture && (capture.imageDataUrl || capture.ocrText)) {
       return postScreenAnalysis({
@@ -171,15 +180,23 @@ export async function startScreenAnalysisLoop(
   video.playsInline = true;
   video.srcObject = stream;
 
-  await video.play();
+  try {
+    await video.play();
+  } catch (err) {
+    releaseScreenShareStream();
+    throw err;
+  }
 
   let stopped = false;
+  let isSending = false;
   let lastOcrText = "";
   let lastSentAt = 0;
   const intervalMs = options.intervalMs ?? DEFAULT_SCREEN_ANALYSIS_INTERVAL_MS;
 
   const sendFrame = async (force = false) => {
-    if (stopped) return;
+    // OCR and analysis can take longer than the interval.
+    if (stopped || isSending) return;
+    isSending = true;
 
     try {
       const image = await captureFrame(video);
@@ -212,6 +229,8 @@ export async function startScreenAnalysisLoop(
       options.onError?.(
         error instanceof Error ? error.message : "Screen analysis failed.",
       );
+    } finally {
+      isSending = false;
     }
   };
 

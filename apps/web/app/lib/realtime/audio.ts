@@ -2,188 +2,132 @@ import {
   acquireScreenShareStream,
   releaseScreenShareStream,
 } from "../screen/capture";
+import { encodeStereoPcm16, StreamResampler } from "./pcm";
 
-const TARGET_SAMPLE_RATE = 16000;
+export type AudioStartResult = { hasSystemAudio: boolean };
 
+/** Captures microphone and system audio and emits stereo Linear-16 chunks. */
 export class AudioEngine {
-  private audioContext: AudioContext | null = null;
-  private processor: ScriptProcessorNode | null = null;
-  private micSource: MediaStreamAudioSourceNode | null = null;
-  private screenSource: MediaStreamAudioSourceNode | null = null;
-  private silenceSource: AudioBufferSourceNode | null = null;
-  private merger: ChannelMergerNode | null = null;
-  private micStream: MediaStream | null = null;
-  private screenStream: MediaStream | null = null;
-  private silentGain: GainNode | null = null;
-
-  private logCounter = 0;
-
-  private rms(buf: Float32Array): number {
-    let sum = 0;
-    for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
-    return Math.sqrt(sum / buf.length);
-  }
+  private release: (() => void) | null = null;
+  // Changes on every start and stop, so that a start which is still waiting
+  // for a permission prompt notices that it was cancelled.
+  private generation = 0;
 
   async start(
-    onChunk: (audio: Uint8Array) => void,
-  ): Promise<{ hasSystemAudio: boolean }> {
-    const micStream = await navigator.mediaDevices.getUserMedia({
-      audio: {
-        echoCancellation: true,
-        noiseSuppression: true,
-        autoGainControl: true,
-      },
-    });
-    this.micStream = micStream;
+    onChunk: (audio: ArrayBuffer) => void,
+  ): Promise<AudioStartResult> {
+    this.stop();
+    const generation = this.generation;
 
-    let screenStream: MediaStream | null = null;
-    try {
-      screenStream = await acquireScreenShareStream(true);
-      const audioTracks = screenStream.getAudioTracks();
-      console.log("[AudioEngine] Screen audio tracks:", audioTracks.length);
-    } catch (err) {
-      console.warn("[AudioEngine] Screen stream acquisition skipped or declined:", err);
-    }
-    this.screenStream = screenStream;
-
-    this.audioContext = new AudioContext();
-    await this.audioContext.resume();
-
-    const inputSampleRate = this.audioContext.sampleRate;
-    this.merger = this.audioContext.createChannelMerger(2);
-
-    this.micSource = this.audioContext.createMediaStreamSource(micStream);
-    this.micSource.connect(this.merger, 0, 0);
-
-    const hasSystemAudio = Boolean(
-      screenStream && screenStream.getAudioTracks().length > 0,
-    );
-
-    if (hasSystemAudio && screenStream) {
-      this.screenSource = this.audioContext.createMediaStreamSource(screenStream);
-      this.screenSource.connect(this.merger, 0, 1);
-      console.log("[AudioEngine] System audio connected to channel 1.");
-    } else {
-      const silenceBuffer = this.audioContext.createBuffer(1, 1, inputSampleRate);
-      const silenceSource = this.audioContext.createBufferSource();
-      silenceSource.buffer = silenceBuffer;
-      silenceSource.loop = true;
-      silenceSource.start();
-      silenceSource.connect(this.merger, 0, 1);
-      this.silenceSource = silenceSource;
-      console.warn("[AudioEngine] Channel 1 filled with silence — no system audio available.");
-    }
-
-    this.processor = this.audioContext.createScriptProcessor(4096, 2, 2);
-
-    this.silentGain = this.audioContext.createGain();
-    this.silentGain.gain.value = 0;
-
-    this.merger.connect(this.processor);
-    this.processor.connect(this.silentGain);
-    this.silentGain.connect(this.audioContext.destination);
-
-    this.processor.onaudioprocess = (event: AudioProcessingEvent) => {
-      const micChannel = event.inputBuffer.getChannelData(0);
-      const systemChannel =
-        event.inputBuffer.numberOfChannels > 1
-          ? event.inputBuffer.getChannelData(1)
-          : new Float32Array(micChannel.length);
-
-      const downsampledMic = this.downsample(
-        micChannel,
-        inputSampleRate,
-        TARGET_SAMPLE_RATE,
-      );
-      const downsampledSystem = this.downsample(
-        systemChannel,
-        inputSampleRate,
-        TARGET_SAMPLE_RATE,
-      );
-
-      this.logCounter++;
-      if (this.logCounter % 16 === 0) {
-        const micEnergy = this.rms(downsampledMic);
-        const sysEnergy = this.rms(downsampledSystem);
-        console.log(
-          `[AudioEngine] mic RMS=${micEnergy.toFixed(4)}  system RMS=${sysEnergy.toFixed(4)}`,
-        );
+    // Every resource registers its cleanup as soon as it exists. Whatever
+    // fails or gets cancelled later, nothing keeps the mic indicator on.
+    const cleanups: Array<() => void> = [];
+    const releaseAll = () => {
+      for (const cleanup of cleanups.splice(0).reverse()) {
+        try {
+          cleanup();
+        } catch (err) {
+          console.warn("[AudioEngine] Cleanup step failed:", err);
+        }
       }
-
-      const interleaved = this.interleave(downsampledMic, downsampledSystem);
-      onChunk(new Uint8Array(this.float32ToPCM16(interleaved)));
+    };
+    const assertNotCancelled = () => {
+      if (generation !== this.generation) {
+        throw new Error("Audio capture was cancelled.");
+      }
     };
 
-    return { hasSystemAudio };
+    try {
+      let micStream: MediaStream | null = null;
+      let micError: unknown;
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          },
+        });
+        cleanups.push(() => stream.getTracks().forEach((t) => t.stop()));
+        micStream = stream;
+      } catch (err) {
+        console.warn("[AudioEngine] Microphone unavailable:", err);
+        micError = err;
+      }
+      assertNotCancelled();
+
+      let systemAudio: MediaStream | null = null;
+      try {
+        const stream = await acquireScreenShareStream(true);
+        cleanups.push(() => releaseScreenShareStream());
+        if (stream.getAudioTracks().length > 0) {
+          systemAudio = new MediaStream(stream.getAudioTracks());
+        }
+      } catch (err) {
+        console.warn("[AudioEngine] Screen share skipped or declined:", err);
+      }
+      assertNotCancelled();
+
+      if (!micStream && !systemAudio) {
+        throw micError instanceof DOMException &&
+          micError.name === "NotAllowedError"
+          ? new Error(
+              "Microphone access is blocked. Allow it in your browser or system settings and try again.",
+            )
+          : new Error("No microphone or system audio is available.");
+      }
+
+      const context = new AudioContext();
+      cleanups.push(() => void context.close());
+      await context.resume();
+      assertNotCancelled();
+
+      // An input without a connected source is silent, so a missing microphone
+      // or missing system audio needs no placeholder.
+      const merger = context.createChannelMerger(2);
+      const processor = context.createScriptProcessor(4096, 2, 2);
+      const mute = context.createGain();
+      mute.gain.value = 0;
+
+      if (micStream) {
+        context.createMediaStreamSource(micStream).connect(merger, 0, 0);
+      }
+      if (systemAudio) {
+        context.createMediaStreamSource(systemAudio).connect(merger, 0, 1);
+      }
+      merger.connect(processor);
+      // The processor only runs while it is connected to the destination.
+      processor.connect(mute);
+      mute.connect(context.destination);
+
+      const micResampler = new StreamResampler(context.sampleRate);
+      const systemResampler = new StreamResampler(context.sampleRate);
+
+      processor.onaudioprocess = ({ inputBuffer }) => {
+        const chunk = encodeStereoPcm16(
+          micResampler.process(inputBuffer.getChannelData(0)),
+          systemResampler.process(inputBuffer.getChannelData(1)),
+        );
+        if (chunk.byteLength > 0) onChunk(chunk);
+      };
+      cleanups.push(() => {
+        processor.onaudioprocess = null;
+        processor.disconnect();
+        merger.disconnect();
+        mute.disconnect();
+      });
+
+      this.release = releaseAll;
+      return { hasSystemAudio: Boolean(systemAudio) };
+    } catch (err) {
+      releaseAll();
+      throw err;
+    }
   }
 
   stop(): void {
-    this.processor?.disconnect();
-    this.micSource?.disconnect();
-    this.screenSource?.disconnect();
-    try {
-      this.silenceSource?.stop();
-    } catch {}
-    this.silenceSource?.disconnect();
-    this.merger?.disconnect();
-    this.silentGain?.disconnect();
-
-    this.micStream?.getTracks().forEach((t) => t.stop());
-    releaseScreenShareStream();
-
-    void this.audioContext?.close();
-
-    this.processor = null;
-    this.micSource = null;
-    this.screenSource = null;
-    this.silenceSource = null;
-    this.merger = null;
-    this.silentGain = null;
-    this.micStream = null;
-    this.screenStream = null;
-    this.audioContext = null;
-  }
-
-  private interleave(left: Float32Array, right: Float32Array): Float32Array {
-    const length = left.length + right.length;
-    const result = new Float32Array(length);
-    let index = 0;
-    let inputIndex = 0;
-    while (index < length) {
-      result[index++] = left[inputIndex];
-      result[index++] = right[inputIndex];
-      inputIndex++;
-    }
-    return result;
-  }
-
-  private downsample(
-    input: Float32Array,
-    inputRate: number,
-    outputRate: number,
-  ): Float32Array {
-    if (inputRate === outputRate) return input;
-    const ratio = inputRate / outputRate;
-    const outputLength = Math.floor(input.length / ratio);
-    const output = new Float32Array(outputLength);
-    for (let i = 0; i < outputLength; i++) {
-      const position = i * ratio;
-      const index = Math.floor(position);
-      const fraction = position - index;
-      const sample0 = input[index] ?? 0;
-      const sample1 = input[index + 1] ?? sample0;
-      output[i] = sample0 + (sample1 - sample0) * fraction;
-    }
-    return output;
-  }
-
-  private float32ToPCM16(input: Float32Array): ArrayBuffer {
-    const buffer = new ArrayBuffer(input.length * 2);
-    const view = new DataView(buffer);
-    for (let i = 0; i < input.length; i++) {
-      const sample = Math.max(-1, Math.min(1, input[i]));
-      view.setInt16(i * 2, sample < 0 ? sample * 0x8000 : sample * 0x7fff, true);
-    }
-    return buffer;
+    this.generation += 1;
+    this.release?.();
+    this.release = null;
   }
 }

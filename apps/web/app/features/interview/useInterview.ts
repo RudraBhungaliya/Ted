@@ -1,11 +1,12 @@
-import { RealtimeClient } from "../../lib/realtime/client";
+import {
+  RealtimeClient,
+  type RealtimeHandlers,
+} from "../../lib/realtime/client";
+import { createSession, endSession } from "../session/api";
 import { useInterviewStore } from "./store";
-import { getSession } from "../../lib/api/session";
-import { getApiOrigin, getAuthHeaders } from "../../lib/api/client";
-
-const API_URL = getApiOrigin();
 
 let activeClient: RealtimeClient | null = null;
+let soloModeWasAutomatic = false;
 
 function speakerRole(
   speakerType?: "USER" | "PARTICIPANT" | "AI",
@@ -56,10 +57,10 @@ function handleTranscript(
   }
 }
 
-function connectHandlers() {
+function createHandlers(): RealtimeHandlers {
   return {
     onTranscript: handleTranscript,
-    onAiToken: (token: string) => {
+    onAiToken: (token) => {
       useInterviewStore.getState().appendAiToken(token);
     },
     onAiStart: () => {
@@ -79,125 +80,96 @@ function connectHandlers() {
         useInterviewStore.getState().clearAiResponse();
       }
     },
-    onStatus: (status: string) => {
+    onStatus: (status) => {
       useInterviewStore.getState().setStatus(status);
     },
-    onError: (message: string) => {
+    onError: (message) => {
       useInterviewStore.getState().setError(message);
+    },
+    onConnectionChange: (connected) => {
+      useInterviewStore.getState().setConnected(connected);
+    },
+    // The server ended the session, or reconnecting failed for good.
+    onClosed: () => {
+      void stopInterview();
     },
   };
 }
 
+let isStarting = false;
+
 async function startInterview() {
-  if (useInterviewStore.getState().isRecording) {
+  if (isStarting || useInterviewStore.getState().isRecording) {
     return;
   }
+  isStarting = true;
+
+  let client: RealtimeClient | null = null;
+  let sessionId: string | null = null;
+
   try {
-    const currentMode = useInterviewStore.getState().sessionMode;
-
-    const response = await fetch(`${API_URL}/api/session/create`, {
-      method: "POST",
-      credentials: "include",
-      headers: getAuthHeaders({ "Content-Type": "application/json" }),
-      body: JSON.stringify({
-        mode: currentMode === "meeting" ? "MEETING" : "INTERVIEW",
-      }),
-    });
-
-    if (!response.ok) {
-      let errorMessage = "Failed to create session.";
-      try {
-        const errJson = await response.json();
-        if (errJson && errJson.message) {
-          errorMessage = errJson.message;
-        }
-      } catch {}
-      throw new Error(errorMessage);
-    }
-
-    const data = await response.json();
-    const realtimeSessionId = data?.session?.id;
-
-    if (!realtimeSessionId) {
+    const session = await createSession(
+      useInterviewStore.getState().sessionMode === "meeting"
+        ? "MEETING"
+        : "INTERVIEW",
+    );
+    if (!session?.id) {
       throw new Error("Session creation returned no session id.");
     }
+    sessionId = session.id as string;
 
     useInterviewStore.getState().clear();
-    useInterviewStore.getState().start(realtimeSessionId);
+    useInterviewStore.getState().start(sessionId);
 
-    try {
-      const sessionData = await getSession(realtimeSessionId);
-      const mappedHistory = (sessionData.timeline || []).map((t: any) => ({
-        id: t.id,
-        role: t.role,
-        speakerName: t.speakerName,
-        text: t.text,
-      }));
-      useInterviewStore.getState().setHistory(mappedHistory);
-    } catch (err) {
-      console.warn("Failed to load initial session timeline:", err);
-    }
-
-    const handlers = connectHandlers();
-    const client = new RealtimeClient();
+    client = new RealtimeClient(sessionId, createHandlers());
     activeClient = client;
 
-    await client.connect(
-      realtimeSessionId,
-      handlers.onTranscript,
-      handlers.onAiToken,
-      handlers.onAiStart,
-      handlers.onAiEnd,
-      handlers.onStatus,
-      handlers.onError,
-    );
+    await client.connect();
+    const { hasSystemAudio } = await client.startStreaming();
 
-    useInterviewStore.getState().setConnected(true);
-    const audioResult = await client.startStreaming();
-    if (!audioResult.hasSystemAudio) {
-      // Automatically turn on Solo Mic Practice if no system audio was shared so solo users get immediate help
-      useInterviewStore.getState().setMicTriggersAi(true);
-      client.updateConfig({ micTriggersAi: true });
+    // Without system audio only the microphone can ask Ted anything, so turn
+    // on Solo mode. Undo that again once system audio is available.
+    if (!hasSystemAudio && !useInterviewStore.getState().micTriggersAi) {
+      soloModeWasAutomatic = true;
+      setMicTrigger(true);
+    } else if (hasSystemAudio && soloModeWasAutomatic) {
+      soloModeWasAutomatic = false;
+      setMicTrigger(false);
     }
   } catch (err) {
+    // Stopped by the user while starting: stopInterview has cleaned up.
+    if (client && activeClient !== client) return;
+
     console.error("Interview start failed", err);
-    useInterviewStore
-      .getState()
-      .setError(err instanceof Error ? err.message : "Interview start failed.");
-    useInterviewStore.getState().setStatus("Error");
-    useInterviewStore.getState().setConnected(false);
+    client?.disconnect();
+    activeClient = null;
+    if (sessionId) await endSession(sessionId).catch(() => {});
 
-    const sessionId = useInterviewStore.getState().realtimeSessionId;
-    if (sessionId) {
-      try {
-        await fetch(`${API_URL}/api/session/end/${sessionId}`, {
-          method: "POST",
-          credentials: "include",
-          headers: getAuthHeaders(),
-        });
-      } catch {}
-    }
-
-    useInterviewStore.getState().stop();
+    const store = useInterviewStore.getState();
+    store.setConnected(false);
+    store.stop();
+    store.setStatus("Error");
+    store.setError(
+      err instanceof Error ? err.message : "Interview start failed.",
+    );
+  } finally {
+    isStarting = false;
   }
 }
 
 async function stopInterview() {
   const sessionId = useInterviewStore.getState().realtimeSessionId;
 
-  activeClient?.disconnect();
+  const client = activeClient;
   activeClient = null;
+  client?.disconnect();
 
   useInterviewStore.getState().setConnected(false);
   useInterviewStore.getState().stop();
 
   if (sessionId) {
     try {
-      await fetch(`${API_URL}/api/session/end/${sessionId}`, {
-        method: "POST",
-        credentials: "include",
-        headers: getAuthHeaders(),
-      });
+      await endSession(sessionId);
     } catch (err) {
       console.error("Failed to end session", err);
     }
@@ -211,6 +183,28 @@ async function stopInterview() {
   }
 }
 
+function setMicTrigger(enabled: boolean) {
+  useInterviewStore.getState().setMicTriggersAi(enabled);
+  activeClient?.updateConfig({ micTriggersAi: enabled });
+}
+
+if (typeof window !== "undefined") {
+  // Release the microphone and tell the server when the window goes away.
+  window.addEventListener("pagehide", () => {
+    activeClient?.disconnect();
+    activeClient = null;
+  });
+
+  // The recording state is shared between windows, but only one of them holds
+  // the audio. When another window stops the session, stop capturing here.
+  useInterviewStore.subscribe((state, previous) => {
+    if (previous.isRecording && !state.isRecording && activeClient) {
+      activeClient.disconnect();
+      activeClient = null;
+    }
+  });
+}
+
 export const useInterview = () => {
   const handleSetMode = (mode: "interview" | "meeting") => {
     useInterviewStore.getState().setSessionMode(mode);
@@ -220,10 +214,8 @@ export const useInterview = () => {
   };
 
   const handleToggleMicTrigger = (enabled: boolean) => {
-    useInterviewStore.getState().setMicTriggersAi(enabled);
-    if (activeClient) {
-      activeClient.updateConfig({ micTriggersAi: enabled });
-    }
+    soloModeWasAutomatic = false;
+    setMicTrigger(enabled);
   };
 
   const handleSendPrompt = (text: string) => {

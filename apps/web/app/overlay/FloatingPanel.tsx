@@ -76,34 +76,32 @@ export default function FloatingPanel({
   >([]);
   const [currentQuestion, setCurrentQuestion] = useState("");
 
-  const [isSubscribed, setIsSubscribed] = useState(false);
-
-  useEffect(() => {
-    async function checkSubscription() {
-      try {
-        const res = await billingApi.getSubscription();
-        if (res && res.data && res.data.status === "ACTIVE") {
-          const expiresAt = res.data.expiresAt;
-          const remaining = new Date(expiresAt).getTime() - Date.now();
-          if (remaining > 0) {
-            setIsSubscribed(true);
-            return;
-          }
-        }
-      } catch (err) {
-        console.error("Failed to load subscription status:", err);
-      }
-      setIsSubscribed(false);
-    }
-    void checkSubscription();
-  }, []);
-
+  // Hiding the overlay from screen sharing is a premium feature. The desktop
+  // app starts with it on; this only changes it once the plan is known. The
+  // overlay loads before the user signs in, so check again on focus and when a
+  // session starts.
   useEffect(() => {
     const desktopControls = (window as any).desktopControls;
-    if (desktopControls?.setContentProtection) {
-      desktopControls.setContentProtection(isSubscribed);
-    }
-  }, [isSubscribed]);
+    if (!desktopControls?.setContentProtection) return;
+
+    const syncContentProtection = async () => {
+      try {
+        const res = await billingApi.getSubscription();
+        const subscription = res?.data;
+        const isSubscribed =
+          subscription?.status === "ACTIVE" &&
+          (!subscription.expiresAt ||
+            new Date(subscription.expiresAt).getTime() > Date.now());
+        await desktopControls.setContentProtection(isSubscribed);
+      } catch {
+        // Signed out or offline: keep the current setting.
+      }
+    };
+
+    void syncContentProtection();
+    window.addEventListener("focus", syncContentProtection);
+    return () => window.removeEventListener("focus", syncContentProtection);
+  }, [isRecording]);
 
   // Process history to sync conversationHistory and currentQuestion
   useEffect(() => {
@@ -200,48 +198,45 @@ export default function FloatingPanel({
     setIsIframe(typeof window !== "undefined" && window.parent !== window);
   }, []);
 
-  // Mouse hover click-through management for Electron transparent window
-  const [isHovered, setIsHovered] = useState(false);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const [isDragging, setIsDragging] = useState(false);
+  const [isResizing, setIsResizing] = useState(false);
+
+  // The desktop overlay is a large transparent window. It lets clicks through
+  // to the apps below, except while the pointer is over something usable.
+  const [acceptsMouse, setAcceptsMouse] = useState(false);
+  const isMouseHeld = isDragging || isResizing;
 
   useEffect(() => {
-    const desktopControls = (
-      window as Window & {
-        desktopControls?: {
-          setClickThrough?: (enabled: boolean) => void;
-        };
-      }
-    ).desktopControls;
+    // A drag can outrun the panel; without the mouse it would never end.
+    (window as any).desktopControls?.setClickThrough?.(
+      !acceptsMouse && !isMouseHeld,
+    );
+  }, [acceptsMouse, isMouseHeld]);
 
-    if (!desktopControls || !desktopControls.setClickThrough) return;
-
-    if (isStealth) {
-      desktopControls.setClickThrough(true);
-    } else {
-      // If hovered, we want to intercept mouse events (setClickThrough = false)
-      // If not hovered, we want to ignore mouse events (setClickThrough = true)
-      desktopControls.setClickThrough(!isHovered);
-    }
-  }, [isStealth, isHovered]);
-
-  // Bounding rect safety check to ensure hover toggles reliably
   useEffect(() => {
-    const handleWindowMouseMove = (e: MouseEvent) => {
-      if (!panelRef.current) return;
-      const rect = panelRef.current.getBoundingClientRect();
-      const x = e.clientX;
-      const y = e.clientY;
-      const inside =
-        x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
-      if (inside !== isHovered) {
-        setIsHovered(inside);
-      }
+    // Mouse moves arrive even while clicks pass through (`forward: true`).
+    const handleMouseMove = (e: MouseEvent) => {
+      const target = e.target instanceof Element ? e.target : null;
+      const isOverPanel = Boolean(target && panelRef.current?.contains(target));
+      // In compact mode only the controls take clicks, not the text.
+      setAcceptsMouse(
+        isOverPanel &&
+          (!isStealth || Boolean(target?.closest("button, input, textarea"))),
+      );
     };
+    const handleMouseLeave = () => setAcceptsMouse(false);
 
-    window.addEventListener("mousemove", handleWindowMouseMove);
+    window.addEventListener("mousemove", handleMouseMove);
+    document.documentElement.addEventListener("mouseleave", handleMouseLeave);
     return () => {
-      window.removeEventListener("mousemove", handleWindowMouseMove);
+      window.removeEventListener("mousemove", handleMouseMove);
+      document.documentElement.removeEventListener(
+        "mouseleave",
+        handleMouseLeave,
+      );
     };
-  }, [isHovered]);
+  }, [isStealth]);
 
   const screenLoopRef = useRef<ScreenCaptureLoop | null>(null);
 
@@ -304,12 +299,9 @@ export default function FloatingPanel({
   }, [isRecording, screenAssistEnabled, realtimeSessionId]);
 
   // Draggable and Resizable state
-  const panelRef = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ width: 380, height: 480 });
   const [position, setPosition] = useState({ x: 0, y: 0 });
   const [hasInitialized, setHasInitialized] = useState(false);
-  const [isDragging, setIsDragging] = useState(false);
-  const [isResizing, setIsResizing] = useState(false);
   const [resizeType, setResizeType] = useState<"right" | "bottom" | "both">(
     "both",
   );
@@ -624,8 +616,6 @@ export default function FloatingPanel({
     return (
       <div
         ref={panelRef}
-        onMouseEnter={() => setIsHovered(true)}
-        onMouseLeave={() => setIsHovered(false)}
         className={`${isIframe ? "absolute w-full h-full inset-0 flex items-center justify-center" : "fixed z-50 transition-all"}`}
         style={
           isIframe
@@ -670,8 +660,6 @@ export default function FloatingPanel({
     return (
       <div
         ref={panelRef}
-        onMouseEnter={() => setIsHovered(true)}
-        onMouseLeave={() => setIsHovered(false)}
         className={`z-50 rounded-3xl overflow-hidden border select-none bg-white/95 backdrop-blur-2xl border-stone-200/90 shadow-xl ${isIframe ? "absolute w-full h-full inset-0" : "fixed"}`}
         style={
           isIframe
@@ -788,8 +776,6 @@ export default function FloatingPanel({
 
       <div
         ref={panelRef}
-        onMouseEnter={() => setIsHovered(true)}
-        onMouseLeave={() => setIsHovered(false)}
         className={`z-50 rounded-3xl overflow-hidden border select-none transition-all duration-200 ease-out text-stone-900
           ${isIframe ? "absolute w-full h-full inset-0" : "fixed"}
           ${
@@ -958,7 +944,12 @@ export default function FloatingPanel({
                 )}
               </button>
               <button
-                onClick={onStop}
+                onClick={() => {
+                  // When the start failed there is no recording state change
+                  // that would lead back to the start button.
+                  setPhase("idle");
+                  onStop();
+                }}
                 className="text-stone-500 hover:text-rose-600 hover:bg-rose-50 rounded-lg p-1.5 transition-all cursor-pointer"
                 title="Stop Session"
               >

@@ -35,7 +35,8 @@ export class ApiClient {
   ): Promise<T> {
     const url = `${this.baseUrl}${endpoint}`;
     const headers = getAuthHeaders({
-      "Content-Type": "application/json",
+      // Fastify rejects a JSON content type without a body, e.g. on logout.
+      ...(options.body ? { "Content-Type": "application/json" } : {}),
       ...((options.headers as Record<string, string>) || {}),
     });
 

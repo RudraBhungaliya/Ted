@@ -19,9 +19,9 @@ type QuotaInfo = {
   isPremium: boolean;
   planTier: string;
   sessionsUsed: number;
-  maxSessions: number;
-  remainingSessions: number;
-  maxDurationMinutes: number;
+  maxSessions: number | null;
+  remainingSessions: number | null;
+  maxDurationMinutes: number | null;
   totalMinutes: number;
   totalTokens: number;
 };
@@ -52,7 +52,11 @@ export default function BillingPage() {
   const [plans, setPlans] = useState<Plan[]>([]);
   const [subscription, setSubscription] = useState<Subscription | null>(null);
   const [usage, setUsage] = useState<QuotaInfo | null>(null);
-  const [razorpayKeyId, setRazorpayKeyId] = useState<string | null>(null);
+  const [razorpay, setRazorpay] = useState<{
+    configured: boolean;
+    testMode: boolean;
+    razorpayKeyId: string | null;
+  } | null>(null);
 
   const [loading, setLoading] = useState(true);
   const [paymentLoading, setPaymentLoading] = useState<string | null>(null);
@@ -93,7 +97,7 @@ export default function BillingPage() {
         try {
           const configRes = await billingApi.getConfig();
           if (configRes.success && configRes.data) {
-            setRazorpayKeyId(configRes.data.razorpayKeyId);
+            setRazorpay(configRes.data);
           }
         } catch (err) {
           console.error("Failed to load Razorpay config:", err);
@@ -144,6 +148,10 @@ export default function BillingPage() {
     setPaymentLoading(planId);
 
     try {
+      if (!razorpay?.configured || !razorpay.razorpayKeyId) {
+        throw new Error("Payments are not available right now. Please try again later.");
+      }
+
       const scriptLoaded = await loadRazorpayScript();
       if (!scriptLoaded) {
         throw new Error("Razorpay SDK failed to load. Please check your internet connection.");
@@ -154,15 +162,15 @@ export default function BillingPage() {
         throw new Error(orderRes.message || "Failed to initiate payment order.");
       }
 
-      const { razorpayOrderId, id, amount, currency } = orderRes.data;
+      const { razorpayOrderId, amountInSubunits, currency, plan } = orderRes.data;
 
       const options = {
-        key: razorpayKeyId || "rzp_test_placeholder_key_id",
-        amount: amount * 100,
+        key: razorpay.razorpayKeyId,
+        amount: amountInSubunits,
         currency,
         name: "Ted Assistant",
-        description: "Ted Premium Plan Subscription",
-        order_id: razorpayOrderId || id,
+        description: `${plan.name} (${plan.durationDays} days)`,
+        order_id: razorpayOrderId,
         handler: async (response: any) => {
           try {
             setPaymentLoading(planId);
@@ -180,6 +188,10 @@ export default function BillingPage() {
               const subRes = await billingApi.getSubscription();
               if (subRes.success && subRes.data) {
                 setSubscription(subRes.data);
+              }
+              const usageRes = await billingApi.getUsage();
+              if (usageRes?.success && usageRes.data) {
+                setUsage(usageRes.data);
               }
             } else {
               setMessage({
@@ -202,6 +214,10 @@ export default function BillingPage() {
         },
         theme: {
           color: "#1c1917",
+        },
+        modal: {
+          // Closing the window is no payment.failed event.
+          ondismiss: () => setPaymentLoading(null),
         },
       };
 
@@ -379,7 +395,9 @@ export default function BillingPage() {
                   Session Quota
                 </span>
                 <span className="text-sm font-bold text-stone-900">
-                  {usage.sessionsUsed} / {usage.maxSessions}
+                  {usage.maxSessions != null
+                    ? `${usage.sessionsUsed} / ${usage.maxSessions}`
+                    : `${usage.sessionsUsed} (Unlimited)`}
                 </span>
               </div>
               <div className="p-3.5 rounded-2xl bg-stone-50 border border-stone-200/70">
@@ -387,7 +405,9 @@ export default function BillingPage() {
                   Max Session Length
                 </span>
                 <span className="text-sm font-bold text-stone-900">
-                  {usage.maxDurationMinutes} min
+                  {usage.maxDurationMinutes != null
+                    ? `${usage.maxDurationMinutes} min`
+                    : "Unlimited"}
                 </span>
               </div>
               <div className="p-3.5 rounded-2xl bg-stone-50 border border-stone-200/70">
@@ -419,6 +439,17 @@ export default function BillingPage() {
             Straightforward pricing. No surprise fees.
           </p>
         </div>
+
+        {razorpay && (!razorpay.configured || razorpay.testMode) && (
+          <div className="mb-6 p-4 rounded-2xl border bg-amber-50 border-amber-200 text-amber-900 text-xs font-medium flex items-start gap-3">
+            <AlertCircle className="w-4 h-4 shrink-0 text-amber-700" />
+            <p>
+              {razorpay.configured
+                ? "Test mode: checkout accepts Razorpay test cards and no real money is charged."
+                : "Payments are not configured on this server. Set RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET in apps/server/.env to enable checkout."}
+            </p>
+          </div>
+        )}
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
           {plans.map((plan) => {
@@ -493,9 +524,9 @@ export default function BillingPage() {
                 </div>
 
                 <button
-                  disabled={isCurrent || paymentLoading !== null}
+                  disabled={isCurrent || paymentLoading !== null || !razorpay?.configured}
                   onClick={() => handleSubscribe(plan.id)}
-                  className={`w-full py-3.5 rounded-2xl font-semibold text-xs tracking-wide transition-all flex items-center justify-center gap-2 cursor-pointer shadow-xs ${
+                  className={`w-full py-3.5 rounded-2xl font-semibold text-xs tracking-wide transition-all flex items-center justify-center gap-2 cursor-pointer disabled:cursor-not-allowed disabled:opacity-60 shadow-xs ${
                     isCurrent
                       ? "bg-stone-100 text-stone-500 border border-stone-200 cursor-default"
                       : isYearly

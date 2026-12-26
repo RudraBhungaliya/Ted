@@ -98,7 +98,9 @@ export default function Home() {
                   >
                     <span>
                       {user.quota.isPremium ? "Premium" : "Free"}:{" "}
-                      {user.quota.sessionsUsed}/{user.quota.maxSessions} sessions
+                      {user.quota.maxSessions != null
+                        ? `${user.quota.sessionsUsed}/${user.quota.maxSessions} sessions`
+                        : `${user.quota.sessionsUsed} sessions · Unlimited`}
                     </span>
                   </button>
                 )}
