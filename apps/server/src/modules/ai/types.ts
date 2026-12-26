@@ -27,9 +27,17 @@ export function isAnswerStyle(value: unknown): value is AnswerStyle {
     return ANSWER_STYLES.includes(value as AnswerStyle);
 }
 
+/** A screenshot to solve. At least one of the two is set. */
+export type ScreenInput = {
+    image? : { mimeType : string; data : string };
+    ocrText : string;
+};
+
 export type ReplyOptions = {
     mode : SessionMode;
     answerStyle : AnswerStyle;
     /** Null when the question was not classified, as in meetings. */
     questionKind : QuestionKind | null;
+    /** Set when the answer is the solution to a problem on the screen. */
+    screen? : ScreenInput;
 };

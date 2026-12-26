@@ -22,7 +22,7 @@ const screenAnalysisSchema = z.object({
   suggestedAction: z.string().default(""),
 });
 
-function parseDataUrl(image: string) {
+export function parseDataUrl(image: string) {
   const match = image.match(/^data:([^;,]+);base64,(.+)$/);
   if (match) {
     return {

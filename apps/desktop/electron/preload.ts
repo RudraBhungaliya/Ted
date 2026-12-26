@@ -19,6 +19,17 @@ contextBridge.exposeInMainWorld("desktopControls", {
   captureScreenContext() {
     return ipcRenderer.invoke("desktop:captureScreenContext");
   },
+  /** Claims the coding shortcut. Resolves to false if another app has it. */
+  setCodingShortcut(enabled: boolean): Promise<boolean> {
+    return ipcRenderer.invoke("desktop:setCodingShortcut", enabled);
+  },
+  onCodingShortcut(callback: () => void) {
+    const listener = () => callback();
+    ipcRenderer.on("desktop:coding-shortcut", listener);
+    return () => {
+      ipcRenderer.off("desktop:coding-shortcut", listener);
+    };
+  },
   navigateTo(url: string) {
     return ipcRenderer.invoke("desktop:navigateTo", url);
   },

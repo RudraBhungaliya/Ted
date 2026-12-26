@@ -35,3 +35,8 @@ export class ServiceUnavailableError extends AppError {
         super(message, 503);
     }
 }
+export class ConflictError extends AppError {
+    constructor(message = "Conflict") {
+        super(message, 409);
+    }
+}

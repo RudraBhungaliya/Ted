@@ -15,7 +15,12 @@ import { env } from "../../config/env.js";
 import { classifyQuestion } from "../ai/question-type.js";
 import { forgetQuestions, isDuplicateQuestion } from "../ai/detector.js";
 import { buildGoalContext } from "../goals/context.js";
-import type { ConversationTurn } from "../ai/types.js";
+import type {
+  ConversationTurn,
+  ReplyOptions,
+  ScreenInput,
+} from "../ai/types.js";
+import type { SessionState } from "./types.js";
 
 const speechFinalTimers = new Map<string, NodeJS.Timeout>();
 const activeReplies = new Map<string, AbortController>();
@@ -183,12 +188,96 @@ async function triggerAiReply(sessionId: string) {
     } satisfies ConversationTurn);
   }
 
+  await streamReply(session, question, history, {
+    mode: session.mode,
+    answerStyle: session.answerStyle,
+    questionKind,
+  });
+}
+
+const SOLVE_SCREEN_QUESTION = "Solve the coding problem on my screen.";
+
+/** Whether answers for this session can currently reach its client. */
+export function isSessionLive(sessionId: string): boolean {
+  return (
+    Boolean(realtimeManager.getSession(sessionId)) &&
+    realtimeManager.getSocket(sessionId)?.readyState === 1
+  );
+}
+
+/**
+ * Streams the solution of the coding problem in a screenshot. Pressing the
+ * hotkey is a deliberate request, so it replaces an answer that is running.
+ */
+export async function solveScreen(sessionId: string, screen: ScreenInput) {
+  await saveTranscript(
+    sessionId,
+    "Screen",
+    "PARTICIPANT",
+    SOLVE_SCREEN_QUESTION,
+  );
+
+  const session = realtimeManager.getSession(sessionId);
+  if (!session) return;
+
+  activeReplies.get(sessionId)?.abort(new Error("Replaced by a screen capture"));
+  realtimeManager.finalizeAiTurn(sessionId);
+
+  // What the interviewer just said belongs to this problem ("in Java,
+  // please"), so use it here instead of answering it separately.
+  clearTimeout(speechFinalTimers.get(sessionId));
+  speechFinalTimers.delete(sessionId);
+  realtimeManager.commitUserTurn(sessionId);
+  const history = [...session.turns];
+  realtimeManager.appendUserTurn(sessionId, SOLVE_SCREEN_QUESTION);
+
+  // Lets follow-ups like "Can you do it in place?" refer to the problem.
+  if (screen.ocrText) {
+    realtimeManager.setScreenContext(
+      sessionId,
+      `Coding problem:\n${screen.ocrText.slice(0, 4000)}`,
+    );
+  }
+
+  const questionKind = { type: "coding", isFollowUp: false } as const;
+  session.questionKind = questionKind;
+  emitTranscriptEvent(sessionId, {
+    sessionId,
+    text: SOLVE_SCREEN_QUESTION,
+    speakerName: "Screen",
+    speakerType: "PARTICIPANT",
+    isFinal: true,
+    triggerAi: true,
+  });
+
+  await streamReply(
+    session,
+    screen.ocrText
+      ? `${SOLVE_SCREEN_QUESTION}\n\nText on the screen (OCR, may contain errors):\n${screen.ocrText}`
+      : SOLVE_SCREEN_QUESTION,
+    history,
+    {
+      mode: session.mode,
+      answerStyle: session.answerStyle,
+      questionKind,
+      screen,
+    },
+  );
+}
+
+async function streamReply(
+  session: SessionState,
+  question: string,
+  history: ConversationTurn[],
+  options: ReplyOptions,
+) {
+  const { sessionId } = session;
   const reply = new AbortController();
   activeReplies.set(sessionId, reply);
   realtimeManager.setAiStreaming(sessionId, true);
   sendToClient(sessionId, REALTIME_EVENTS.ai.start, {
     sessionId,
-    questionKind,
+    questionKind: options.questionKind,
   });
 
   try {
@@ -199,7 +288,7 @@ async function triggerAiReply(sessionId: string) {
         realtimeManager.appendAiToken(sessionId, token);
         sendToClient(sessionId, REALTIME_EVENTS.ai.token, { sessionId, token });
       },
-      { mode: session.mode, answerStyle: session.answerStyle, questionKind },
+      options,
       reply.signal,
     );
 
@@ -220,9 +309,12 @@ async function triggerAiReply(sessionId: string) {
       }
     }
 
-    sendToClient(sessionId, REALTIME_EVENTS.ai.end, { sessionId });
+    // While this was being saved, a screen capture may have started a new one.
+    if (activeReplies.get(sessionId) === reply) {
+      sendToClient(sessionId, REALTIME_EVENTS.ai.end, { sessionId });
+    }
   } catch (err) {
-    if (reply.signal.aborted) return; // The session is gone
+    if (reply.signal.aborted) return; // The session ended or a new answer started
 
     console.error("[Transcript] AI stream error:", err);
     realtimeManager.finalizeAiTurn(sessionId);

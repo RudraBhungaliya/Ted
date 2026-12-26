@@ -17,6 +17,7 @@ export async function startMocks() {
     geminiAborted: 0,
     grokStreams: 0,
     lastGeminiBody: null as any,
+    lastGrokBody: null as any,
   };
 
   const jsonAnswer = (source: string) =>
@@ -51,7 +52,9 @@ export async function startMocks() {
       res.writeHead(200, { "content-type": "text/event-stream" });
       const tokens = question.includes("SLOW")
         ? Array.from({ length: 10 }, (_, i) => `t${i} `)
-        : ["Gemini ", "answer"];
+        : question.includes("CODE_ANSWER")
+          ? ["Approach: hash map.\n``", "`python\ndef two_sum(nums, target):\n", "    seen = {}\n    for i, n in enumerate(nums):\n        if target - n in seen:\n            return [seen[target - n], i]\n        seen[n] = i\n```\n", "Complexity: O(n) time, O(n) space."]
+          : ["Gemini ", "answer"];
       for (const text of tokens) {
         if (res.destroyed) return;
         res.write(
@@ -74,6 +77,7 @@ export async function startMocks() {
 
     if (isStream) {
       stats.grokStreams += 1;
+      stats.lastGrokBody = JSON.parse(raw);
       res.writeHead(200, { "content-type": "text/event-stream" });
       for (const content of ["Grok ", "answer"]) {
         res.write(`data: ${JSON.stringify({ choices: [{ delta: { content } }] })}\n\n`);

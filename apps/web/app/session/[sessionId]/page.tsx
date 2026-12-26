@@ -1,5 +1,6 @@
 "use client";
 
+import AnswerText from "../../components/ui/AnswerText";
 import { useEffect, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { format } from "date-fns";
@@ -464,9 +465,9 @@ export default function SessionPage() {
                     </span>
                   </div>
 
-                  <p className="text-sm leading-relaxed text-stone-800 whitespace-pre-wrap">
-                    {item.text}
-                  </p>
+                  <div className="text-sm leading-relaxed text-stone-800 whitespace-pre-wrap">
+                    {isAssistant ? <AnswerText text={item.text} /> : item.text}
+                  </div>
                 </div>
               );
             })}

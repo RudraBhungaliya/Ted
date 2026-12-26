@@ -1,6 +1,20 @@
+import { z } from "zod";
 import { authMiddleware } from "../../middleware/auth.js";
 import { assertSessionOwner } from "../session/ownership.js";
-import { analyzeScreenFrame } from "./service.js";
+import { ConflictError } from "../../utils/error.js";
+import { validateSchema } from "../../utils/validate.js";
+import { isSessionLive, solveScreen } from "../realtime/transcript.js";
+import { analyzeScreenFrame, parseDataUrl } from "./service.js";
+const solveSchema = z
+    .object({
+    sessionId: z.string().min(1),
+    image: z
+        .string()
+        .regex(/^data:image\/(?:jpeg|png|webp);base64,/, "Unsupported image")
+        .optional(),
+    ocrText: z.string().trim().max(20_000).default(""),
+})
+    .refine((body) => body.image || body.ocrText, "image or ocrText is required");
 export async function screenRoutes(app) {
     app.post("/analyze", {
         preHandler: authMiddleware,
@@ -25,5 +39,21 @@ export async function screenRoutes(app) {
             success: true,
             analysis,
         };
+    });
+    // The solution arrives on the session's realtime connection, like any answer.
+    app.post("/solve", {
+        preHandler: authMiddleware,
+        bodyLimit: 10 * 1024 * 1024,
+    }, async (request) => {
+        const { sessionId, image, ocrText } = validateSchema(solveSchema, request.body);
+        await assertSessionOwner(sessionId, request.user.userId);
+        if (!isSessionLive(sessionId)) {
+            throw new ConflictError("Start a session before capturing a problem.");
+        }
+        solveScreen(sessionId, {
+            image: image ? parseDataUrl(image) : undefined,
+            ocrText,
+        }).catch((err) => console.error("Solving the screen failed:", err));
+        return { success: true };
     });
 }

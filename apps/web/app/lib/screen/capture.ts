@@ -1,5 +1,5 @@
 import { extractTextFromImage, terminateOCRWorker } from "./ocr";
-import { getApiOrigin, getAuthHeaders } from "../api/client";
+import { apiClient, getApiOrigin, getAuthHeaders } from "../api/client";
 
 const DEFAULT_SCREEN_ANALYSIS_INTERVAL_MS = 3000;
 const API_BASE_URL = `${getApiOrigin()}/api`;
@@ -167,6 +167,41 @@ export async function analyzeDesktopScreenNow(options: {
     }
   }
   return null;
+}
+
+type ScreenShot = { image?: string; ocrText?: string };
+
+/** One screenshot: from the desktop app, or else through screen sharing. */
+async function captureScreenOnce(): Promise<ScreenShot> {
+  const desktopControls = (window as any).desktopControls;
+  if (desktopControls?.captureScreenContext) {
+    const capture = await desktopControls.captureScreenContext();
+    if (capture?.error) throw new Error(capture.error);
+    return { image: capture?.imageDataUrl, ocrText: capture?.ocrText };
+  }
+
+  const video = document.createElement("video");
+  video.muted = true;
+  video.playsInline = true;
+  video.srcObject = await acquireScreenShareStream(false);
+  try {
+    await video.play();
+    const image = await captureFrame(video);
+    return { image, ocrText: await extractTextFromImage(image) };
+  } finally {
+    video.srcObject = null;
+    releaseScreenShareStream();
+  }
+}
+
+/** Sends the screen to be solved. The answer arrives in the live session. */
+export async function solveScreenProblem(sessionId: string): Promise<void> {
+  const { image, ocrText } = await captureScreenOnce();
+  await apiClient.post("/screen/solve", {
+    sessionId,
+    image,
+    ocrText: ocrText?.slice(0, 20_000),
+  });
 }
 
 export async function startScreenAnalysisLoop(

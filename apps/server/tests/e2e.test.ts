@@ -555,6 +555,68 @@ test("goals: PDF import, ownership, grounded answers and answer styles", async (
   await until(() => client.closeCode !== null && mocks.deepgram.open.size === 0);
 });
 
+test("screen: solves a coding problem over the live session", async () => {
+  const [user, stranger] = await Promise.all([signup("solve"), signup("solve-other")]);
+  const id = await createSession(user);
+  const image = `data:image/jpeg;base64,${"A".repeat(2_000_000)}`;
+  const solve = (body: object, auth: string | undefined = user.token) =>
+    call("/api/screen/solve", { token: auth, body: { sessionId: id, ...body } });
+
+  assert.equal((await solve({ ocrText: "x" })).status, 409, "needs a live session");
+  const client = await connect(user.token, id);
+  assert.equal(
+    (await call("/api/screen/solve", { body: { sessionId: id, ocrText: "x" } })).status,
+    401,
+  );
+  assert.equal((await solve({ ocrText: "x" }, stranger.token)).status, 403);
+  assert.equal((await solve({})).status, 400);
+  assert.equal((await solve({ image: "data:text/html;base64,AAAA" })).status, 400);
+
+  // The hotkey replaces an answer that is still running.
+  client.send("ai.prompt", { text: "SLOW answer" });
+  await until(() => client.of("ai.token").length >= 2);
+  assert.equal((await solve({ image, ocrText: "Two Sum CODE_ANSWER" })).status, 200);
+  await until(() => client.of("ai.end").length === 1);
+  await sleep(300); // No leftovers from the replaced answer
+  assert.equal(client.of("ai.start").length, 2);
+  assert.equal(client.of("ai.end").length, 1);
+  assert.deepEqual(client.of("ai.start")[1]!.payload.questionKind, {
+    type: "coding",
+    isFollowUp: false,
+  });
+  const second = client.events.slice(client.events.indexOf(client.of("ai.start")[1]!));
+  const solution = second
+    .filter((e) => e.event === "ai.token")
+    .map((e) => e.payload.token)
+    .join("");
+  assert.match(solution, /^Approach: .*\n```python\ndef two_sum[^]*```\nComplexity: /);
+
+  const body = mocks.stats.lastGeminiBody;
+  assert.equal(body.contents.at(-1).parts[1].inlineData.mimeType, "image/jpeg");
+  assert.match(body.contents.at(-1).parts[0].text, /Two Sum/);
+  assert.match(JSON.stringify(body.systemInstruction), /solve the coding problem/);
+  assert.ok(
+    body.generationConfig.maxOutputTokens - body.generationConfig.thinkingConfig.thinkingBudget >= 1000,
+    "thinking must not eat the room for the code",
+  );
+
+  // A spoken follow-up is a normal answer again and knows the problem.
+  client.send("ai.prompt", { text: "What is the time complexity of that?" });
+  await until(() => client.of("ai.end").length === 2);
+  assert.match(JSON.stringify(mocks.stats.lastGeminiBody.systemInstruction), /Two Sum/);
+  assert.match(JSON.stringify(mocks.stats.lastGeminiBody.contents), /def two_sum/);
+  assert.match(JSON.stringify(mocks.stats.lastGeminiBody.systemInstruction), /Exactly 3 lines/);
+
+  // Grok cannot see the image, so it gets the text.
+  await solve({ image, ocrText: "HANG Three Sum" });
+  await until(() => client.of("ai.end").length === 3);
+  assert.match(JSON.stringify(mocks.stats.lastGrokBody.messages), /Three Sum/);
+  assert.ok(!JSON.stringify(mocks.stats.lastGrokBody).includes("base64"));
+
+  client.send("session.end");
+  await until(() => client.closeCode !== null && mocks.deepgram.open.size === 0);
+});
+
 test("realtime: rejects unauthenticated and foreign sockets", async () => {
   const [owner, stranger] = await Promise.all([signup("ws-owner"), signup("ws-stranger")]);
   const id = await createSession(owner);

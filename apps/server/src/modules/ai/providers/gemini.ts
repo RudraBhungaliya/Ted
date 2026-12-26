@@ -22,7 +22,9 @@ export async function streamGeminiResponse(
   options: ReplyOptions,
   abortSignal: AbortSignal,
 ) {
-  const { systemPrompt, maxOutputTokens } = buildSystemPrompt(options);
+  const { systemPrompt, maxOutputTokens, thinkingBudget } =
+    buildSystemPrompt(options);
+  const image = options.screen?.image;
 
   // System turns (e.g. screen context) are folded into the system instruction:
   // Gemini's `contents` array only accepts "user" | "model" roles.
@@ -38,7 +40,13 @@ export async function streamGeminiResponse(
         role: turn.role === "assistant" ? "model" : "user",
         parts: [{ text: turn.text }],
       })),
-      { role: "user", parts: [{ text: question }] },
+      {
+        role: "user",
+        parts: [
+          { text: question },
+          ...(image ? [{ inlineData: image }] : []),
+        ],
+      },
     ],
     config: {
       abortSignal,
@@ -49,11 +57,12 @@ export async function streamGeminiResponse(
       // which adds significant delay before the first token streams out.
       // For interview answers we want speed over deep reasoning.
       thinkingConfig: {
-        thinkingBudget: 0,
+        thinkingBudget,
       },
       // Keep responses tight — backs up the prompt's length instruction
       // and prevents runaway generations from adding extra latency.
-      maxOutputTokens,
+      // Gemini counts thinking as output.
+      maxOutputTokens: maxOutputTokens + thinkingBudget,
       temperature: 0.6,
     },
   });

@@ -22,6 +22,8 @@ let isContentProtected = true;
 
 const WEB_APP_URL = process.env.WEB_URL || "http://localhost:3000";
 const OVERLAY_SHORTCUT = "CommandOrControl+Shift+T";
+// "Save as" in most apps, so it is only claimed while a session is running.
+const CODING_SHORTCUT = "CommandOrControl+Shift+S";
 const LOAD_RETRY_MS = 2000;
 
 /** Loads a page and keeps trying while the web app is not reachable yet. */
@@ -98,7 +100,10 @@ function createOverlayWindow(): BrowserWindow {
   // Start click-through: until the page runs, the window is an invisible sheet
   // that would swallow every click. The page takes over from here.
   setClickThrough(win, true);
+  // The page claims the shortcut again if its session is still running.
+  win.webContents.on("did-start-loading", () => setCodingShortcut(false));
   win.webContents.on("render-process-gone", () => {
+    setCodingShortcut(false);
     if (win.isDestroyed()) return;
     setClickThrough(win, true);
     loadWithRetry(win, `${WEB_APP_URL}/overlay`);
@@ -107,6 +112,7 @@ function createOverlayWindow(): BrowserWindow {
   loadWithRetry(win, `${WEB_APP_URL}/overlay`);
 
   win.on("closed", () => {
+    if (app.isReady()) setCodingShortcut(false);
     overlayWindow = null;
   });
   return win;
@@ -116,6 +122,27 @@ function showOverlay() {
   const win = overlayWindow ?? createOverlayWindow();
   win.show();
   win.focus();
+}
+
+function setCodingShortcut(enabled: boolean): boolean {
+  globalShortcut.unregister(CODING_SHORTCUT);
+  if (!enabled) return true;
+
+  return globalShortcut.register(CODING_SHORTCUT, () => {
+    // Keep the focus in the editor the user is working in.
+    overlayWindow?.showInactive();
+    overlayWindow?.webContents.send("desktop:coding-shortcut");
+  });
+}
+
+/** Captures the screen without the overlay, which would cover the problem. */
+async function captureWithoutOverlay() {
+  overlayWindow?.setContentProtection(true);
+  try {
+    return await captureScreenContext();
+  } finally {
+    overlayWindow?.setContentProtection(isContentProtected);
+  }
 }
 
 function toggleOverlay() {
@@ -233,7 +260,13 @@ function registerIpcHandlers() {
     }
   });
 
-  ipcMain.handle("desktop:captureScreenContext", () => captureScreenContext());
+  ipcMain.handle("desktop:captureScreenContext", () =>
+    captureWithoutOverlay(),
+  );
+
+  ipcMain.handle("desktop:setCodingShortcut", (_event, enabled: boolean) =>
+    setCodingShortcut(Boolean(enabled)),
+  );
 
   ipcMain.handle("desktop:navigateTo", async (_event, url: string) => {
     if (typeof url === "string" && /^https?:\/\//i.test(url)) {

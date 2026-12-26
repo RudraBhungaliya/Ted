@@ -10,12 +10,14 @@ const PROVIDERS = [
     model: "gemini-2.5-flash",
     isConfigured: () => Boolean(env.GEMINI_API_KEY),
     stream: streamGeminiResponse,
+    seesImages: true,
   },
   {
     provider: "xai",
     model: "grok-3-mini",
     isConfigured: () => Boolean(env.XAI_API_KEY),
     stream: streamGrokResponse,
+    seesImages: false,
   },
 ];
 
@@ -34,8 +36,10 @@ export async function streamConversationalReply(
     "No AI provider API key configured (GEMINI_API_KEY or XAI_API_KEY).",
   );
 
-  for (const { provider, model, isConfigured, stream } of PROVIDERS) {
+  for (const { provider, model, isConfigured, stream, seesImages } of PROVIDERS) {
     if (!isConfigured()) continue;
+    // Without the image or its text, a model would solve an invented problem.
+    if (options.screen && !options.screen.ocrText && !seesImages) continue;
 
     let emittedAny = false;
     try {

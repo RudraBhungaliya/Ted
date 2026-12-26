@@ -3,6 +3,7 @@
 import { ReactNode, useState, useEffect, useRef } from "react";
 import { useInterviewStore, type AnswerStyle } from "../features/interview/store";
 import AnswerStyleToggle from "../features/interview/AnswerStyleToggle";
+import AnswerText from "../components/ui/AnswerText";
 import QuestionBadge from "../features/interview/QuestionBadge";
 import GoalSelect from "../features/goals/GoalSelect";
 import {
@@ -16,10 +17,12 @@ import {
   Send,
   History as HistoryIcon,
   Camera,
+  Code2,
 } from "lucide-react";
 import {
   startScreenAnalysisLoop,
   analyzeDesktopScreenNow,
+  solveScreenProblem,
   type ScreenCaptureLoop,
 } from "../lib/screen/capture";
 import { billingApi } from "../lib/api/endpoints";
@@ -71,6 +74,8 @@ export default function FloatingPanel({
   const [promptInput, setPromptInput] = useState("");
   const [showPastPairs, setShowPastPairs] = useState(false);
   const [snappingScreen, setSnappingScreen] = useState(false);
+  const [isReadingProblem, setIsReadingProblem] = useState(false);
+  const isReadingProblemRef = useRef(false);
 
   const transcriptSnapshotRef = useRef("");
   const answerRef = useRef<HTMLDivElement>(null);
@@ -150,7 +155,9 @@ export default function FloatingPanel({
   }, [history]);
 
   // Answer display helper
-  const displayAnswer = isAiResponding
+  const displayAnswer = isReadingProblem
+    ? "Reading your screen..."
+    : isAiResponding
     ? aiResponse
     : (conversationHistory[0]?.answer || (sessionMode === "meeting" ? "Waiting for discussion..." : "Waiting for question..."));
 
@@ -224,10 +231,10 @@ export default function FloatingPanel({
     const handleMouseMove = (e: MouseEvent) => {
       const target = e.target instanceof Element ? e.target : null;
       const isOverPanel = Boolean(target && panelRef.current?.contains(target));
-      // In compact mode only the controls take clicks, not the text.
+      // In compact mode only the controls and code (to scroll) take the mouse.
       setAcceptsMouse(
         isOverPanel &&
-          (!isStealth || Boolean(target?.closest("button, input, textarea"))),
+          (!isStealth || Boolean(target?.closest("button, input, textarea, pre"))),
       );
     };
     const handleMouseLeave = () => setAcceptsMouse(false);
@@ -554,6 +561,66 @@ export default function FloatingPanel({
     useInterviewStore.getState().setScreenAnalysis("");
     useInterviewStore.getState().setScreenAssistEnabled(!screenAssistEnabled);
   };
+
+  const handleSolveProblem = async () => {
+    const { realtimeSessionId: sessionId, isConnected: isLive } =
+      useInterviewStore.getState();
+    if (!sessionId || !isLive || isReadingProblemRef.current) return;
+
+    isReadingProblemRef.current = true;
+    setIsReadingProblem(true);
+    setShowPastPairs(false);
+    useInterviewStore.getState().setError(null);
+    if (isStealth) {
+      // Code does not fit into the regular compact size.
+      const codeSize = { width: 400, height: 420 };
+      setSize(codeSize);
+      setPosition((prev) => ({
+        x: Math.max(0, Math.min(prev.x, window.innerWidth - codeSize.width)),
+        y: Math.max(0, Math.min(prev.y, window.innerHeight - codeSize.height)),
+      }));
+    }
+
+    try {
+      await solveScreenProblem(sessionId);
+    } catch (err) {
+      useInterviewStore
+        .getState()
+        .setError(err instanceof Error ? err.message : "Screen capture failed.");
+    } finally {
+      isReadingProblemRef.current = false;
+      setIsReadingProblem(false);
+    }
+  };
+
+  const solveProblemRef = useRef(handleSolveProblem);
+  useEffect(() => {
+    solveProblemRef.current = handleSolveProblem;
+  });
+
+  // The desktop app only claims the shortcut during a session, because other
+  // apps use it for "Save as".
+  useEffect(() => {
+    const desktopControls = (window as any).desktopControls;
+    if (!isRecording || !desktopControls?.setCodingShortcut) return;
+
+    const unsubscribe = desktopControls.onCodingShortcut(() => {
+      void solveProblemRef.current();
+    });
+    void desktopControls.setCodingShortcut(true).then((claimed: boolean) => {
+      if (!claimed) {
+        useInterviewStore
+          .getState()
+          .setError(
+            "Another app uses Cmd/Ctrl+Shift+S. Use the code button next to the prompt instead.",
+          );
+      }
+    });
+    return () => {
+      unsubscribe();
+      void desktopControls.setCodingShortcut(false);
+    };
+  }, [isRecording]);
 
   const handleSnapScreen = async () => {
     if (!realtimeSessionId || snappingScreen) return;
@@ -966,7 +1033,7 @@ export default function FloatingPanel({
           </div>
 
           {/* Inline Error Alert */}
-          {storeError && !isStealth && (
+          {storeError && (
             <div className="mb-2.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] text-rose-800 font-medium">
               {storeError}
             </div>
@@ -997,7 +1064,7 @@ export default function FloatingPanel({
                     Q: {pair.question}
                   </div>
                   <div className="text-xs text-stone-900 bg-amber-50/80 border border-amber-200/70 rounded-xl p-2.5 leading-relaxed whitespace-pre-wrap">
-                    {pair.answer || "Answering..."}
+                    <AnswerText text={pair.answer || "Answering..."} />
                   </div>
                 </div>
               ))}
@@ -1043,7 +1110,12 @@ export default function FloatingPanel({
                   ref={answerRef}
                   className={`flex-1 overflow-y-auto custom-scrollbar whitespace-pre-wrap text-stone-900 font-normal leading-relaxed ${isStealth ? "text-[11px] leading-snug" : "text-sm"}`}
                 >
-                  {displayAnswer || "Notes and responses will stream here in real time."}
+                  <AnswerText
+                    text={
+                      displayAnswer ||
+                      "Notes and responses will stream here in real time."
+                    }
+                  />
                 </div>
               </div>
             </div>
@@ -1052,6 +1124,16 @@ export default function FloatingPanel({
           {/* Quick Ask Prompt Bar */}
           {!isStealth && (
             <form onSubmit={handleSubmitPrompt} className="mt-2.5 flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={handleSolveProblem}
+                disabled={!isConnected || isReadingProblem}
+                className="p-2 rounded-xl border border-stone-200 bg-white text-stone-700 hover:text-stone-900 hover:bg-stone-100 disabled:opacity-40 cursor-pointer transition-colors"
+                title="Solve the coding problem on screen (Cmd/Ctrl+Shift+S)"
+                aria-label="Solve the coding problem on screen"
+              >
+                <Code2 className={`w-3.5 h-3.5 ${isReadingProblem ? "animate-pulse" : ""}`} />
+              </button>
               <input
                 type="text"
                 value={promptInput}

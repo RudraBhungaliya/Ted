@@ -6,7 +6,7 @@ const screenAnalysisSchema = z.object({
     analysis: z.string().trim().min(1),
     suggestedAction: z.string().default(""),
 });
-function parseDataUrl(image) {
+export function parseDataUrl(image) {
     const match = image.match(/^data:([^;,]+);base64,(.+)$/);
     if (match) {
         return {
