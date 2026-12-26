@@ -99,7 +99,7 @@ Runs alongside video conferencing applications, code editors, and browsers. Feat
 - A **goal** holds a resume, job description and stories (pasted or imported from PDF). Ted adds the parts that match each question to the prompt.
 - Switch between **Cue** (three talking points), **Structure** (approach, proof, result) and **Full** (a complete spoken answer) during a session.
 - Interview questions are recognised as **behavioral**, **coding**, **system design** or **follow-up**, which changes what the answer covers (STAR, complexity, trade-offs).
-- **Cmd/Ctrl+Shift+S** solves the coding problem on your screen: approach, code and complexity. The desktop app only claims the shortcut during a session.
+- **Cmd/Ctrl+Shift+S** solves the coding problem on the screen your pointer is on: approach, code and complexity. The desktop app only claims the shortcut during a session.
 - An **audio check** before each session shows whether Ted hears your microphone and your computer, and how fast speech recognition connects.
 - **Live coaching** at the bottom of the overlay shows the length, pace and filler words of your current answer.
 

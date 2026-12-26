@@ -1,4 +1,4 @@
-import { desktopCapturer, systemPreferences } from "electron";
+import { desktopCapturer, screen, systemPreferences } from "electron";
 import { buildContext } from "./context";
 import { extractScreenText } from "./ocr";
 import { withTimeout } from "./timeout";
@@ -12,7 +12,7 @@ export type ScreenContext =
   | { imageDataUrl: string; ocrText: string; timestamp: number }
   | { error: string };
 
-/** Captures the main screen and its text. Always settles, never rejects. */
+/** Captures the screen the pointer is on, and its text. Always settles, never rejects. */
 export async function captureScreenContext(): Promise<ScreenContext> {
   if (
     process.platform === "darwin" &&
@@ -24,7 +24,11 @@ export async function captureScreenContext(): Promise<ScreenContext> {
   }
 
   try {
-    const [primary] = await withTimeout(
+    // With several monitors, the user works on the one with the pointer.
+    const display = screen.getDisplayNearestPoint(
+      screen.getCursorScreenPoint(),
+    );
+    const sources = await withTimeout(
       desktopCapturer.getSources({
         types: ["screen"],
         thumbnailSize: { width: 1920, height: 1080 },
@@ -33,14 +37,19 @@ export async function captureScreenContext(): Promise<ScreenContext> {
       "Screen capture timed out. Please try again.",
     );
 
-    if (!primary || primary.thumbnail.isEmpty()) {
+    // Some Linux systems do not report which display a source belongs to.
+    const source =
+      sources.find(({ display_id }) => display_id === String(display.id)) ??
+      sources[0];
+
+    if (!source || source.thumbnail.isEmpty()) {
       return { error: "No screen could be captured." };
     }
 
     const { text, timestamp } = buildContext(
-      await extractScreenText(primary.thumbnail.toPNG()),
+      await extractScreenText(source.thumbnail.toPNG()),
     );
-    const jpeg = primary.thumbnail.toJPEG(75).toString("base64");
+    const jpeg = source.thumbnail.toJPEG(75).toString("base64");
 
     return {
       imageDataUrl: `data:image/jpeg;base64,${jpeg}`,
