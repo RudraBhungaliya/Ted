@@ -1,6 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { authMiddleware } from "../../middleware/auth.js";
-import { db } from "../../db/client.js";
+import { assertSessionOwner } from "../session/ownership.js";
 import { analyzeScreenFrame } from "./service.js";
 
 export async function screenRoutes(app: FastifyInstance) {
@@ -8,6 +8,8 @@ export async function screenRoutes(app: FastifyInstance) {
     "/analyze",
     {
       preHandler: authMiddleware,
+      // A full-screen JPEG as base64 exceeds Fastify's 1 MiB default.
+      bodyLimit: 10 * 1024 * 1024,
     },
     async (request, reply) => {
       const body = request.body as {
@@ -24,17 +26,7 @@ export async function screenRoutes(app: FastifyInstance) {
         });
       }
 
-      const session = await db.session.findUnique({
-        where: { id: body.sessionId },
-        select: { userId: true },
-      });
-
-      if (!session || session.userId !== request.user!.userId) {
-        return reply.status(403).send({
-          success: false,
-          message: "Forbidden",
-        });
-      }
+      await assertSessionOwner(body.sessionId, request.user!.userId);
 
       const analysis = await analyzeScreenFrame({
         sessionId: body.sessionId,

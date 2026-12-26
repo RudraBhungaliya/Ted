@@ -1,6 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { authMiddleware } from "../../middleware/auth.js";
-import { db } from "../../db/client.js";
+import { assertSessionOwner } from "./ownership.js";
 import {
   createSessionController,
   endSessionController,
@@ -40,29 +40,12 @@ export async function sessionRoutes(app: FastifyInstance) {
     {
       preHandler: authMiddleware,
     },
-    async (request, reply) => {
+    async (request) => {
       const { sessionId } = request.params as {
         sessionId: string;
       };
 
-      const existing = await db.session.findUnique({
-        where: { id: sessionId },
-        select: { userId: true },
-      });
-
-      if (!existing) {
-        return reply.status(404).send({
-          success: false,
-          message: "Session not found",
-        });
-      }
-
-      if (existing.userId !== request.user!.userId) {
-        return reply.status(403).send({
-          success: false,
-          message: "Forbidden",
-        });
-      }
+      await assertSessionOwner(sessionId, request.user!.userId);
 
       const session = await endSessionController(sessionId);
 
@@ -95,22 +78,13 @@ export async function sessionRoutes(app: FastifyInstance) {
     {
       preHandler: authMiddleware,
     },
-    async (request, reply) => {
-      try {
-        const sessions = await getUserSessionsController(request.user!.userId);
+    async (request) => {
+      const sessions = await getUserSessionsController(request.user!.userId);
 
-        return {
-          success: true,
-          sessions,
-        };
-      } catch (err) {
-        console.error("GET USER SESSIONS ERROR:", err);
-
-        return reply.status(500).send({
-          success: false,
-          error: String(err),
-        });
-      }
+      return {
+        success: true,
+        sessions,
+      };
     },
   );
 
@@ -120,26 +94,9 @@ export async function sessionRoutes(app: FastifyInstance) {
     {
       preHandler: authMiddleware,
     },
-    async (request, reply) => {
+    async (request) => {
       const { sessionId } = request.params as { sessionId: string };
-      const existing = await db.session.findUnique({
-        where: { id: sessionId },
-        select: { userId: true },
-      });
-
-      if (!existing) {
-        return reply.status(404).send({
-          success: false,
-          message: "Session not found",
-        });
-      }
-
-      if (existing.userId !== request.user!.userId) {
-        return reply.status(403).send({
-          success: false,
-          message: "Forbidden",
-        });
-      }
+      await assertSessionOwner(sessionId, request.user!.userId);
 
       const session = await regenerateSummaryController(sessionId);
       return {
@@ -155,26 +112,9 @@ export async function sessionRoutes(app: FastifyInstance) {
     {
       preHandler: authMiddleware,
     },
-    async (request, reply) => {
+    async (request) => {
       const { sessionId } = request.params as { sessionId: string };
-      const existing = await db.session.findUnique({
-        where: { id: sessionId },
-        select: { userId: true },
-      });
-
-      if (!existing) {
-        return reply.status(404).send({
-          success: false,
-          message: "Session not found",
-        });
-      }
-
-      if (existing.userId !== request.user!.userId) {
-        return reply.status(403).send({
-          success: false,
-          message: "Forbidden",
-        });
-      }
+      await assertSessionOwner(sessionId, request.user!.userId);
 
       await deleteSessionController(sessionId);
       return {
@@ -189,26 +129,13 @@ export async function sessionRoutes(app: FastifyInstance) {
     {
       preHandler: authMiddleware,
     },
-    async (request, reply) => {
+    async (request) => {
       const { sessionId } = request.params as {
         sessionId: string;
       };
 
+      await assertSessionOwner(sessionId, request.user!.userId);
       const session = await getSessionController(sessionId);
-
-      if (!session) {
-        return reply.status(404).send({
-          success: false,
-          message: "Session not found",
-        });
-      }
-
-      if (session.userId !== request.user!.userId) {
-        return reply.status(403).send({
-          success: false,
-          message: "Forbidden",
-        });
-      }
 
       return {
         success: true,

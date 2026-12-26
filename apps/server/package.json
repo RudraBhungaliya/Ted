@@ -12,7 +12,9 @@
     "prisma:deploy": "prisma migrate deploy",
     "prisma:studio": "prisma studio",
     "prisma:seed": "tsx src/db/seed.ts",
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "test": "tsx --test tests/unit.test.ts",
+    "test:e2e:prepare": "tsx tests/prepare-db.ts",
+    "test:e2e": "pnpm test:e2e:prepare && tsx --test tests/e2e.test.ts"
   },
   "keywords": [],
   "author": "",

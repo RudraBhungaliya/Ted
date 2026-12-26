@@ -4,61 +4,104 @@ import { fileURLToPath } from "node:url";
 
 const __envDir = dirname(fileURLToPath(import.meta.url));
 // Works whether running from src/config/env.ts or dist/config/env.js or root cwd
-dotenv.config({ path: resolve(__envDir, "../../.env") });
-dotenv.config();
+dotenv.config({ path: resolve(__envDir, "../../.env"), quiet: true });
+dotenv.config({ quiet: true });
 
 import { z } from "zod";
 
-const envSchema = z.object({
-  PORT: z.string().default("4000"),
+const DEV_JWT_SECRET = "super_secret_jwt_key_ted_dev_2026_change_in_prod";
 
-  DATABASE_URL: z
-    .string()
-    .default("postgresql://rudra:qwerty@localhost:5432/ted"),
+/** True for empty values and for the template values shipped in .env.example. */
+export function isPlaceholder(value: string | undefined): boolean {
+  const trimmed = (value ?? "").trim();
+  return !trimmed || /placeholder|^your[_-]|_your_|change_?me/i.test(trimmed);
+}
 
-  REDIS_URL: z.string().default("redis://localhost:6379"),
+/** Optional credential: template values count as "not configured". */
+const credential = z
+  .string()
+  .default("")
+  .transform((value) => (isPlaceholder(value) ? "" : value.trim()));
 
-  JWT_SECRET: z
-    .string()
-    .default("super_secret_jwt_key_ted_dev_2026_change_in_prod"),
+const booleanFlag = (fallback: "true" | "false") =>
+  z
+    .enum(["true", "false"])
+    .default(fallback)
+    .transform((value) => value === "true");
 
-  XAI_API_KEY: z.string().optional().default(""),
+const envSchema = z
+  .object({
+    NODE_ENV: z.string().default("development"),
 
-  XAI_API_BASE_URL: z.string().optional().default("https://api.x.ai/v1"),
+    PORT: z.string().default("4000"),
 
-  GEMINI_API_KEY: z.string().default(""),
+    DATABASE_URL: z
+      .string()
+      .default("postgresql://rudra:qwerty@localhost:5432/ted"),
 
-  API_BASE_URL: z.string().optional().default("http://localhost:4000"),
+    REDIS_URL: z.string().default("redis://localhost:6379"),
 
-  GOOGLE_CLIENT_ID: z.string().optional().default(""),
+    JWT_SECRET: z.string().min(1).default(DEV_JWT_SECRET),
 
-  GOOGLE_CLIENT_SECRET: z.string().optional().default(""),
+    // Comma-separated extra origins allowed to make credentialed requests.
+    CORS_ORIGINS: z.string().default(""),
 
-  GOOGLE_REDIRECT_URI: z
-    .string()
-    .default("http://localhost:4000/api/auth/google/callback"),
+    XAI_API_KEY: credential,
 
-  CLIENT_REDIRECT_URL: z.string().default("http://localhost:3000"),
+    XAI_API_BASE_URL: z.string().default("https://api.x.ai/v1"),
 
-  MICROSOFT_CLIENT_ID: z.string().optional().default(""),
+    GEMINI_API_KEY: credential,
 
-  RAZORPAY_KEY_ID: z.string().default("rzp_test_placeholder_key_id"),
+    GOOGLE_CLIENT_ID: credential,
 
-  RAZORPAY_KEY_SECRET: z.string().default("placeholder_secret_key"),
+    GOOGLE_CLIENT_SECRET: credential,
 
-  RAZORPAY_WEBHOOK_SECRET: z.string().default("placeholder_webhook_secret"),
+    GOOGLE_REDIRECT_URI: z
+      .string()
+      .default("http://localhost:4000/api/auth/google/callback"),
 
-  MICROSOFT_CLIENT_SECRET: z.string().optional().default(""),
+    CLIENT_REDIRECT_URL: z.string().default("http://localhost:3000"),
 
-  DEEPGRAM_API_KEY: z.string().default(""),
+    RAZORPAY_KEY_ID: credential,
 
-  AI_RESPONSE_DEBOUNCE_MS: z.string().default("120"),
+    RAZORPAY_KEY_SECRET: credential,
 
-  DEEPGRAM_ENDPOINTING_MS: z.string().default("160"),
+    RAZORPAY_WEBHOOK_SECRET: credential,
 
-  AI_MAX_HISTORY_TURNS: z.string().default("8"),
-});
+    DEEPGRAM_API_KEY: credential,
 
-console.log("DATABASE_URL =", process.env.DATABASE_URL);
+    DEEPGRAM_API_BASE_URL: z.string().default("https://api.deepgram.com/v1"),
+
+    AI_RESPONSE_DEBOUNCE_MS: z.string().default("120"),
+
+    AI_FIRST_TOKEN_TIMEOUT_MS: z.coerce.number().int().positive().default(25000),
+
+    DEEPGRAM_ENDPOINTING_MS: z.string().default("160"),
+
+    AI_MAX_HISTORY_TURNS: z.coerce.number().int().positive().default(8),
+
+    REALTIME_DISCONNECT_GRACE_MS: z.coerce
+      .number()
+      .int()
+      .positive()
+      .default(15000),
+
+    SESSION_QUOTA_ENABLED: booleanFlag("true"),
+  })
+  .superRefine((value, ctx) => {
+    if (
+      value.NODE_ENV === "production" &&
+      (value.JWT_SECRET === DEV_JWT_SECRET || value.JWT_SECRET.length < 32)
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["JWT_SECRET"],
+        message:
+          "JWT_SECRET must be a unique value of at least 32 characters in production.",
+      });
+    }
+  });
 
 export const env = envSchema.parse(process.env);
+
+export const isProduction = env.NODE_ENV === "production";

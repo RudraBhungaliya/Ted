@@ -1,5 +1,6 @@
 import { GoogleGenAI } from "@google/genai";
 import { env } from "../../../config/env.js";
+import type { ConversationTurn, StreamTokenHandler } from "../types.js";
 
 const ai = new GoogleGenAI({
   apiKey: env.GEMINI_API_KEY || "dummy_gemini_key",
@@ -35,134 +36,55 @@ STRICT RULES:
 - Target length: 30-100 words unless more detail is clearly required.
 - Never break character.`;
 
-type ConversationTurn = {
-  role: "system" | "user" | "assistant";
-  text: string;
-  timestamp?: number;
-};
-
-type ChatMessage = {
-  role: string;
-  content?: string;
-  text?: string;
-};
-
 /**
- * Trims history to keep latency low. Only the last N exchanges are sent —
- * the current question carries far more weight than old context, and a
- * shorter prompt = faster time-to-first-token.
+ * Trims history to keep latency low. The current question carries far more
+ * weight than old context, and a shorter prompt = faster time-to-first-token.
  */
-const MAX_HISTORY_TURNS = 4; // last 4 turns (2 Q&A pairs) max
-
-function trimHistory(turns: ConversationTurn[]): ConversationTurn[] {
-  const systemTurns = turns.filter((t) => t.role === "system");
-  const chatTurns = turns.filter((t) => t.role !== "system");
-
-  const trimmedChat =
-    chatTurns.length > MAX_HISTORY_TURNS
-      ? chatTurns.slice(-MAX_HISTORY_TURNS)
-      : chatTurns;
-
-  // Keep system turns first so they fold cleanly into systemInstruction.
-  return [...systemTurns, ...trimmedChat];
-}
-
 export async function streamGeminiResponse(
-  firstArg: string | ChatMessage[],
-  secondArg: string | ((token: string) => void),
-  thirdArg?: ConversationTurn[],
-  fourthArg?: (token: string) => void,
-  mode: "interview" | "meeting" = "interview",
+  question: string,
+  turns: ConversationTurn[],
+  onToken: StreamTokenHandler,
+  mode: "interview" | "meeting",
+  abortSignal: AbortSignal,
 ) {
-  try {
-    let contents: any[] = [];
-    let systemInstruction = "";
-    let onToken: (token: string) => void;
+  const basePrompt =
+    mode === "meeting" ? MEETING_SYSTEM_PROMPT : INTERVIEW_SYSTEM_PROMPT;
 
-    if (Array.isArray(firstArg)) {
-      // ── Raw-messages signature ──
-      const messages = firstArg;
-      onToken = secondArg as (token: string) => void;
+  // System turns (e.g. screen context) are folded into the system instruction:
+  // Gemini's `contents` array only accepts "user" | "model" roles.
+  const systemTurns = turns.filter((t) => t.role === "system");
+  const chatTurns = turns
+    .filter((t) => t.role !== "system")
+    .slice(-env.AI_MAX_HISTORY_TURNS);
 
-      const systemMessages = messages.filter((m) => m.role === "system");
-      systemInstruction =
-        systemMessages.length > 0
-          ? systemMessages.map((m) => m.content).join("\n\n")
-          : INTERVIEW_SYSTEM_PROMPT;
-
-      contents = messages
-        .filter((m) => m.role !== "system")
-        .map((m) => {
-          const role =
-            m.role === "assistant" || m.role === "model" ? "model" : "user";
-          return {
-            role,
-            parts: [{ text: m.content ?? m.text ?? "" }],
-          };
-        });
-    } else {
-      // ── (sessionId, question, turns, onToken) signature ──
-      const question = secondArg as string;
-      const turns = trimHistory(thirdArg ?? []);
-      onToken = fourthArg!;
-
-      // ALWAYS apply the interview/meeting system prompt — this was
-      // previously empty, causing Gemini to ramble with no constraints.
-      const basePrompt =
-        mode === "meeting" ? MEETING_SYSTEM_PROMPT : INTERVIEW_SYSTEM_PROMPT;
-
-      // Any turns with role "system" (e.g. screen-context injections) get
-      // folded into the system instruction rather than sent as chat turns —
-      // Gemini's `contents` array only accepts "user" | "model" roles.
-      const systemTurns = turns.filter((t) => t.role === "system");
-      const chatTurns = turns.filter((t) => t.role !== "system");
-
-      systemInstruction =
-        systemTurns.length > 0
-          ? `${basePrompt}\n\n${systemTurns.map((t) => t.text).join("\n\n")}`
-          : basePrompt;
-
-      contents = [
-        ...chatTurns.map((turn) => ({
-          role: turn.role === "assistant" ? "model" : "user",
-          parts: [{ text: turn.text ?? "" }],
-        })),
-        {
-          role: "user",
-          parts: [{ text: question }],
-        },
-      ];
-    }
-
-    const stream = await ai.models.generateContentStream({
-      model: "gemini-2.5-flash",
-      contents,
-      config: {
-        systemInstruction,
-        // CRITICAL for latency: gemini-2.5-flash defaults to "thinking" mode,
-        // which adds significant delay before the first token streams out.
-        // For interview answers we want speed over deep reasoning.
-        thinkingConfig: {
-          thinkingBudget: 0,
-        },
-        // Keep responses tight — backs up the prompt's length instruction
-        // and prevents runaway generations from adding extra latency.
-        maxOutputTokens: 300,
-        temperature: 0.6,
+  const stream = await ai.models.generateContentStream({
+    model: "gemini-2.5-flash",
+    contents: [
+      ...chatTurns.map((turn) => ({
+        role: turn.role === "assistant" ? "model" : "user",
+        parts: [{ text: turn.text }],
+      })),
+      { role: "user", parts: [{ text: question }] },
+    ],
+    config: {
+      abortSignal,
+      systemInstruction: [basePrompt, ...systemTurns.map((t) => t.text)].join(
+        "\n\n",
+      ),
+      // CRITICAL for latency: gemini-2.5-flash defaults to "thinking" mode,
+      // which adds significant delay before the first token streams out.
+      // For interview answers we want speed over deep reasoning.
+      thinkingConfig: {
+        thinkingBudget: 0,
       },
-    });
+      // Keep responses tight — backs up the prompt's length instruction
+      // and prevents runaway generations from adding extra latency.
+      maxOutputTokens: 300,
+      temperature: 0.6,
+    },
+  });
 
-    for await (const chunk of stream) {
-      const token = chunk.text;
-      if (token) {
-        onToken(token);
-      }
-    }
-  } catch (err) {
-    console.error("[GEMINI ERROR]", err);
-    throw err;
+  for await (const chunk of stream) {
+    if (chunk.text) onToken(chunk.text);
   }
 }
-
-// Alias so transcript.ts's import (`streamGeminiReply`) resolves correctly.
-export const streamGeminiReply = streamGeminiResponse;

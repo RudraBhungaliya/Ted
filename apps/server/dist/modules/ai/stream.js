@@ -1,46 +1,42 @@
-import { buildMessages } from "./prompt.js";
-import { saveTranscript } from "../transcript/service.js";
-import { streamAiProvider } from "./providers/index.js";
-import { db } from "../../db/client.js";
-import { realtimeManager } from "../realtime/manager.js";
-import { startAiStream, streamAiToken, endAiStream, failAiStream, } from "../realtime/stream.js";
-export async function streamAiResponse(sessionId, turns) {
+/**
+ * Runs one provider stream and aborts the upstream request when no token
+ * arrives within `timeoutMs`, either at the start or between two tokens, or
+ * when `sessionSignal` aborts because the session ended.
+ *
+ * Settles as soon as the abort happens, even if the provider SDK is slow to
+ * react, and drops any token that still arrives afterwards. That keeps a slow
+ * provider from mixing its output into the fallback provider's answer.
+ */
+export async function streamWithTimeout(run, onToken, timeoutMs, sessionSignal) {
+    const timeout = new AbortController();
+    const signal = AbortSignal.any([timeout.signal, sessionSignal]);
+    signal.throwIfAborted();
+    let timer;
+    const restartTimer = () => {
+        clearTimeout(timer);
+        timer = setTimeout(() => {
+            timeout.abort(new Error("AI response timed out. Please try again."));
+        }, timeoutMs);
+    };
+    let onAbort = () => { };
+    const aborted = new Promise((_, reject) => {
+        onAbort = () => reject(signal.reason);
+        signal.addEventListener("abort", onAbort, { once: true });
+    });
+    restartTimer();
     try {
-        const sessionState = realtimeManager.getSession(sessionId);
-        const mode = sessionState?.mode ?? "interview";
-        const screenContext = sessionState?.screenContext ?? "";
-        startAiStream(sessionId);
-        let fullResponse = "";
-        let receivedTokens = false;
-        const streamPromise = streamAiProvider(buildMessages(turns, mode, screenContext), (token) => {
-            receivedTokens = true;
-            fullResponse += token;
-            streamAiToken(sessionId, token);
-        });
-        const timeoutPromise = new Promise((_, reject) => {
-            setTimeout(() => {
-                if (!receivedTokens) {
-                    reject(new Error("AI response timed out. Please try again."));
-                }
-            }, 25000);
-        });
-        await Promise.race([streamPromise, timeoutPromise]);
-        await db.aiMessage.create({
-            data: {
-                sessionId,
-                provider: "gemini",
-                model: "gemini-2.5-flash",
-                text: fullResponse,
-            },
-        });
-        await saveTranscript(sessionId, "TED", "AI", fullResponse);
-        endAiStream(sessionId);
+        await Promise.race([
+            run((token) => {
+                if (signal.aborted)
+                    return;
+                restartTimer();
+                onToken(token);
+            }, signal),
+            aborted,
+        ]);
     }
-    catch (error) {
-        console.error("Error in streamAiResponse:", error);
-        const message = error instanceof Error && error.message
-            ? error.message
-            : "AI response failed.";
-        failAiStream(sessionId, message);
+    finally {
+        clearTimeout(timer);
+        signal.removeEventListener("abort", onAbort);
     }
 }

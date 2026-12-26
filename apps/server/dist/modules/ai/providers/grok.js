@@ -14,41 +14,30 @@ STRICT RULES:
 - Speak in first person, naturally, as the person in the meeting.
 - Plain spoken sentences only. NO markdown, NO bullet points, NO headers, NO asterisks.
 - Target length: 30-100 words unless more detail is clearly required.`;
-function buildGrokMessages(firstArg, secondArg, thirdArg, mode = "interview") {
-    if (Array.isArray(firstArg)) {
-        return firstArg.map((m) => ({
-            role: m.role === "model" ? "assistant" : m.role,
-            content: m.content ?? m.text ?? "",
-        }));
-    }
-    const question = secondArg;
-    const turns = thirdArg ?? [];
+function buildGrokMessages(question, turns, mode) {
     const basePrompt = mode === "meeting" ? MEETING_SYSTEM_PROMPT : INTERVIEW_SYSTEM_PROMPT;
     const systemTurns = turns.filter((t) => t.role === "system");
-    const chatTurns = turns.filter((t) => t.role !== "system").slice(-4);
-    const systemContent = systemTurns.length > 0
-        ? `${basePrompt}\n\n${systemTurns.map((t) => t.text).join("\n\n")}`
-        : basePrompt;
+    const chatTurns = turns
+        .filter((t) => t.role !== "system")
+        .slice(-env.AI_MAX_HISTORY_TURNS);
     return [
-        { role: "system", content: systemContent },
-        ...chatTurns.map((t) => ({
-            role: t.role === "assistant" ? "assistant" : "user",
-            content: t.text,
-        })),
+        {
+            role: "system",
+            content: [basePrompt, ...systemTurns.map((t) => t.text)].join("\n\n"),
+        },
+        ...chatTurns.map((t) => ({ role: t.role, content: t.text })),
         { role: "user", content: question },
     ];
 }
-export async function streamGrokResponse(firstArg, secondArg, thirdArg, fourthArg, mode = "interview") {
+export async function streamGrokResponse(question, turns, onToken, mode, signal) {
     if (!env.XAI_API_KEY) {
         throw new Error("XAI_API_KEY is not configured.");
     }
-    const onToken = Array.isArray(firstArg)
-        ? secondArg
-        : fourthArg;
-    const messages = buildGrokMessages(firstArg, secondArg, thirdArg, mode);
-    const baseUrl = (env.XAI_API_BASE_URL || "https://api.x.ai/v1").replace(/\/$/, "");
+    const messages = buildGrokMessages(question, turns, mode);
+    const baseUrl = env.XAI_API_BASE_URL.replace(/\/$/, "");
     const response = await fetch(`${baseUrl}/chat/completions`, {
         method: "POST",
+        signal,
         headers: {
             Authorization: `Bearer ${env.XAI_API_KEY}`,
             "Content-Type": "application/json",
@@ -85,16 +74,16 @@ export async function streamGrokResponse(firstArg, secondArg, thirdArg, fourthAr
             const dataStr = line.slice(5).trim();
             if (dataStr === "[DONE]")
                 return;
+            let parsed;
             try {
-                const parsed = JSON.parse(dataStr);
-                const token = parsed.choices?.[0]?.delta?.content;
-                if (token) {
-                    onToken(token);
-                }
+                parsed = JSON.parse(dataStr);
             }
             catch {
-                // Ignore partial SSE JSON lines
+                continue; // Ignore malformed SSE lines
             }
+            const token = parsed.choices?.[0]?.delta?.content;
+            if (token)
+                onToken(token);
         }
     }
 }
@@ -102,9 +91,10 @@ export async function generateGrokJson(prompt) {
     if (!env.XAI_API_KEY) {
         throw new Error("XAI_API_KEY is not configured.");
     }
-    const baseUrl = (env.XAI_API_BASE_URL || "https://api.x.ai/v1").replace(/\/$/, "");
+    const baseUrl = env.XAI_API_BASE_URL.replace(/\/$/, "");
     const response = await fetch(`${baseUrl}/chat/completions`, {
         method: "POST",
+        signal: AbortSignal.timeout(env.AI_FIRST_TOKEN_TIMEOUT_MS),
         headers: {
             Authorization: `Bearer ${env.XAI_API_KEY}`,
             "Content-Type": "application/json",
@@ -131,5 +121,5 @@ export async function generateGrokJson(prompt) {
     if (!content) {
         throw new Error("Empty response from xAI Grok.");
     }
-    return content.replace(/^```json\s*/i, "").replace(/```$/i, "").trim();
+    return content;
 }

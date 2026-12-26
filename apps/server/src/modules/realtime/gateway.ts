@@ -1,5 +1,8 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { WebSocket } from "ws";
 import { db } from "../../db/client.js";
+import { env } from "../../config/env.js";
+import { isAllowedOrigin } from "../../config/cors.js";
 import { REALTIME_EVENTS } from "./events.js";
 import { realtimeManager } from "./manager.js";
 import {
@@ -7,352 +10,276 @@ import {
   initializeDeepgramSession,
   sendAudioToDeepgram,
 } from "./deepgram.js";
-import { triggerManualAiPrompt } from "./transcript.js";
-import { SESSION_LIMITS } from "../../config/constants.js";
-import { billingRepository } from "../billing/billing.repository.js";
+import {
+  resumePendingQuestion,
+  triggerManualAiPrompt,
+} from "./transcript.js";
 import { endSession } from "../session/service.js";
 import { ACCESS_COOKIE } from "../../lib/cookies.js";
-import { verifyToken } from "../../lib/jwt.js";
+import {
+  authenticateAccessToken,
+  readBearerToken,
+} from "../../middleware/auth.js";
 
-const disconnectTimers = new Map<string, NodeJS.Timeout>();
-const durationTimers = new Map<string, NodeJS.Timeout>();
+// Application close codes. The web client does not reconnect after these.
+const CLOSE_REPLACED = 4000;
+const CLOSE_UNAUTHORIZED = 4401;
+const CLOSE_REJECTED = 4403;
 
-function extractSocketUserId(request: FastifyRequest): string | null {
+// Interleaved stereo Linear-16: 2 channels x 2 bytes.
+const BYTES_PER_AUDIO_FRAME = 4;
+
+/** Returns the user id, or null when the socket has no valid access token. */
+async function authenticateSocket(
+  request: FastifyRequest,
+): Promise<string | null> {
+  const query = request.query as { token?: string } | undefined;
+  const token =
+    request.cookies?.[ACCESS_COOKIE] ?? query?.token ?? readBearerToken(request);
+  if (!token) return null;
+
   try {
-    let token = (request as any).cookies?.[ACCESS_COOKIE] as string | undefined;
-    if (!token) {
-      const query = request.query as { token?: string } | undefined;
-      if (query?.token) token = query.token;
-    }
-    if (!token && request.headers.authorization) {
-      const parts = request.headers.authorization.split(" ");
-      if (parts.length === 2 && parts[0].toLowerCase() === "bearer") {
-        token = parts[1];
-      }
-    }
-    if (!token) return null;
-    const payload = verifyToken(token);
-    return payload.userId;
+    return (await authenticateAccessToken(token)).userId;
   } catch {
     return null;
   }
 }
 
-export async function realtimeGateway(app: FastifyInstance) {
-  console.log("Realtime gateway registered");
+function sendEvent(socket: WebSocket, event: string, payload: unknown) {
+  if (socket.readyState === socket.OPEN) {
+    socket.send(JSON.stringify({ event, payload }));
+  }
+}
 
+function rejectSocket(socket: WebSocket, message: string, code: number) {
+  sendEvent(socket, REALTIME_EVENTS.connection.error, { message });
+  socket.close(code, message);
+}
+
+function startDisconnectTimer(sessionId: string) {
+  // Deepgram drops idle streams, so do not hold one open while nobody is
+  // sending audio. A reconnect opens a new one.
+  closeDeepgramSession(sessionId);
+
+  realtimeManager.startDisconnectTimer(
+    sessionId,
+    env.REALTIME_DISCONNECT_GRACE_MS,
+    () => {
+      console.log("Grace period expired, ending session:", sessionId);
+      endSession(sessionId).catch((err) => {
+        console.error("Error ending orphaned session after disconnect:", err);
+      });
+    },
+  );
+}
+
+async function updateSessionMode(
+  sessionId: string,
+  mode: "interview" | "meeting",
+) {
+  try {
+    await db.session.update({
+      where: { id: sessionId },
+      data: { mode: mode === "meeting" ? "MEETING" : "INTERVIEW" },
+    });
+  } catch (err) {
+    console.error("Failed to update session mode in DB:", err);
+  }
+}
+
+export async function realtimeGateway(app: FastifyInstance) {
   app.get(
     "/realtime",
     {
       websocket: true,
     },
     (socket, request) => {
-      const socketUserId = extractSocketUserId(request);
-      console.log("Socket connected", socketUserId ? `(user ${socketUserId})` : "(unauthenticated)");
+      const authentication = isAllowedOrigin(request.headers.origin)
+        ? authenticateSocket(request)
+        : Promise.resolve(null);
       let activeSessionId: string | null = null;
 
-      socket.on(
-        "message",
-        async (
-          rawMessage: Buffer | ArrayBuffer | string,
-          isBinary: boolean,
-        ) => {
-          try {
-            if (isBinary) {
-              if (!activeSessionId) {
-                return;
-              }
+      async function handleSessionStart(payload: any) {
+        const userId = await authentication;
+        if (!userId) {
+          rejectSocket(
+            socket,
+            "Unauthorized. Please sign in again.",
+            CLOSE_UNAUTHORIZED,
+          );
+          return;
+        }
 
-              const audio = Buffer.isBuffer(rawMessage)
-                ? rawMessage
-                : rawMessage instanceof ArrayBuffer
-                  ? Buffer.from(new Uint8Array(rawMessage))
-                  : Buffer.from(rawMessage as string);
+        const sessionId = payload?.sessionId;
+        if (typeof sessionId !== "string" || !sessionId) {
+          rejectSocket(socket, "sessionId is required.", CLOSE_REJECTED);
+          return;
+        }
+        if (activeSessionId && activeSessionId !== sessionId) {
+          rejectSocket(
+            socket,
+            "This connection already belongs to another session.",
+            CLOSE_REJECTED,
+          );
+          return;
+        }
 
-              sendAudioToDeepgram(activeSessionId, audio);
-              return;
-            }
+        const dbSession = await db.session.findUnique({
+          where: { id: sessionId },
+          select: { userId: true, status: true },
+        });
 
-            const message = JSON.parse(rawMessage.toString());
-            const { event, payload } = message;
+        if (!dbSession) {
+          rejectSocket(socket, "Session not found.", CLOSE_REJECTED);
+          return;
+        }
+        if (dbSession.userId !== userId) {
+          rejectSocket(
+            socket,
+            "Forbidden: session belongs to another user.",
+            CLOSE_REJECTED,
+          );
+          return;
+        }
+        if (dbSession.status !== "ACTIVE") {
+          rejectSocket(
+            socket,
+            "This session has already ended. Please start a new one.",
+            CLOSE_REJECTED,
+          );
+          return;
+        }
 
-            if (event === REALTIME_EVENTS.session.start) {
-              const sessionId = payload?.sessionId as string | undefined;
-              if (!sessionId) {
-                socket.send(
-                  JSON.stringify({
-                    event: REALTIME_EVENTS.connection.error,
-                    payload: { message: "sessionId is required." },
-                  }),
-                );
-                return;
-              }
+        const mode = payload.mode === "meeting" ? "meeting" : "interview";
+        await updateSessionMode(sessionId, mode);
+        if (!(await realtimeManager.restoreSession(sessionId))) {
+          rejectSocket(socket, "Session not found.", CLOSE_REJECTED);
+          return;
+        }
 
-              const dbSession = await db.session.findUnique({
-                where: { id: sessionId },
-                include: { user: true },
-              });
+        // No awaits from here on, so another connection cannot interleave.
+        const state = realtimeManager.getSession(sessionId)!;
+        state.mode = mode;
+        state.micTriggersAi = Boolean(payload.micTriggersAi);
 
-              if (!dbSession) {
-                socket.send(
-                  JSON.stringify({
-                    event: REALTIME_EVENTS.connection.error,
-                    payload: { message: "Session not found." },
-                  }),
-                );
-                socket.close();
-                return;
-              }
+        const previousSocket = realtimeManager.getSocket(sessionId);
+        realtimeManager.attachSocket(sessionId, socket);
+        activeSessionId = sessionId;
 
-              if (socketUserId && dbSession.userId !== socketUserId) {
-                socket.send(
-                  JSON.stringify({
-                    event: REALTIME_EVENTS.connection.error,
-                    payload: { message: "Forbidden: session belongs to another user." },
-                  }),
-                );
-                socket.close();
-                return;
-              }
+        if (previousSocket && previousSocket !== socket) {
+          previousSocket.close(CLOSE_REPLACED, "Replaced by a new connection");
+        }
+        if (socket.readyState !== socket.OPEN) {
+          startDisconnectTimer(sessionId);
+          return;
+        }
 
-              activeSessionId = sessionId;
-              const mode = payload.mode === "meeting" ? "meeting" : "interview";
-              const micTriggersAi = Boolean(payload?.micTriggersAi);
+        realtimeManager.cancelDisconnectTimer(sessionId);
+        initializeDeepgramSession(sessionId);
+        sendEvent(socket, REALTIME_EVENTS.connection.connected, { sessionId });
 
-              const pendingTimer = disconnectTimers.get(sessionId);
-              if (pendingTimer) {
-                clearTimeout(pendingTimer);
-                disconnectTimers.delete(sessionId);
-                console.log("Graceful reconnect within window:", sessionId);
-              }
+        // The client drops a half-streamed answer when its socket closes, so
+        // replay what it missed. The rest follows as regular tokens.
+        if (state.aiStreaming) {
+          sendEvent(socket, REALTIME_EVENTS.ai.start, { sessionId });
+          sendEvent(socket, REALTIME_EVENTS.ai.token, {
+            sessionId,
+            token: state.currentAiTokens.join(""),
+          });
+        } else {
+          resumePendingQuestion(sessionId);
+        }
+      }
 
-              // Enforce duration limits
-              const isPremium = await billingRepository.hasActiveSubscription(
-                dbSession.userId,
-              );
-              const maxDuration = isPremium
-                ? SESSION_LIMITS.PREMIUM.MAX_DURATION
-                : SESSION_LIMITS.FREE.MAX_DURATION;
+      async function handleEvent(event: string, payload: any) {
+        if (event === REALTIME_EVENTS.session.start) {
+          await handleSessionStart(payload);
+          return;
+        }
 
-              const elapsed = Date.now() - dbSession.startedAt.getTime();
-              const remaining = maxDuration - elapsed;
+        if (!activeSessionId) return;
+        const sessionId = activeSessionId;
 
-              if (remaining <= 0) {
-                console.log("Session duration limit already reached:", sessionId);
-                socket.send(
-                  JSON.stringify({
-                    event: REALTIME_EVENTS.connection.error,
-                    payload: {
-                      message:
-                        "Session duration limit reached. Please upgrade to Premium.",
-                    },
-                  }),
-                );
-                socket.close();
-                try {
-                  if (dbSession.status === "ACTIVE") {
-                    await endSession(sessionId);
-                  }
-                } catch (dbErr) {
-                  console.error("Failed to force-end session in DB:", dbErr);
-                }
-                return;
-              }
-
-              const existingDurationTimer = durationTimers.get(sessionId);
-              if (existingDurationTimer) {
-                clearTimeout(existingDurationTimer);
-                durationTimers.delete(sessionId);
-              }
-
-              const limitTimer = setTimeout(async () => {
-                console.log("Force-ending session due to duration limit:", sessionId);
-                try {
-                  socket.send(
-                    JSON.stringify({
-                      event: REALTIME_EVENTS.connection.error,
-                      payload: {
-                        message:
-                          "Session duration limit reached. Please upgrade to Premium.",
-                      },
-                    }),
-                  );
-                  socket.close();
-                } catch (err) {
-                  console.error(
-                    "Error ending websocket session after duration timeout:",
-                    err,
-                  );
-                }
-                try {
-                  await endSession(sessionId);
-                } catch (err) {
-                  console.error(
-                    "Error marking session as ended in database:",
-                    err,
-                  );
-                }
-                durationTimers.delete(sessionId);
-              }, remaining);
-
-              durationTimers.set(sessionId, limitTimer);
-
-              try {
-                await db.session.update({
-                  where: { id: sessionId },
-                  data: {
-                    mode: mode === "meeting" ? "MEETING" : "INTERVIEW",
-                  },
-                });
-              } catch (dbErr) {
-                console.error("Failed to update session mode in DB:", dbErr);
-              }
-
-              const restored = await realtimeManager.restoreSession(
+        switch (event) {
+          case REALTIME_EVENTS.session.updateMode: {
+            const mode = payload?.mode === "meeting" ? "meeting" : "interview";
+            const state = realtimeManager.getSession(sessionId);
+            if (state) state.mode = mode;
+            await updateSessionMode(sessionId, mode);
+            break;
+          }
+          case REALTIME_EVENTS.session.updateConfig:
+            if (typeof payload?.micTriggersAi === "boolean") {
+              realtimeManager.setMicTriggersAi(
                 sessionId,
-                mode,
+                payload.micTriggersAi,
               );
-              if (!restored) {
-                realtimeManager.createSession(sessionId, mode, dbSession.userId);
-              }
-
-              const state = realtimeManager.getSession(sessionId);
-              if (state) {
-                state.mode = mode;
-                state.micTriggersAi = micTriggersAi;
-              }
-
-              realtimeManager.attachSocket(sessionId, socket as any);
-              initializeDeepgramSession(sessionId);
-
-              socket.send(
-                JSON.stringify({
-                  event: REALTIME_EVENTS.connection.connected,
-                  payload: { sessionId },
-                }),
-              );
-
-              console.log("Session started/resumed:", sessionId, "Mode:", mode);
             }
+            break;
+          case REALTIME_EVENTS.ai.prompt:
+            // Not awaited: later messages must not wait for the answer.
+            triggerManualAiPrompt(sessionId, String(payload?.text ?? "")).catch(
+              (err) => console.error("Manual prompt failed:", err),
+            );
+            break;
+          case REALTIME_EVENTS.session.end:
+            activeSessionId = null;
+            await endSession(sessionId);
+            break;
+        }
+      }
 
-            if (
-              event === REALTIME_EVENTS.session.updateMode &&
-              activeSessionId
-            ) {
-              const mode = payload?.mode === "meeting" ? "meeting" : "interview";
-              const sessionState = realtimeManager.getSession(activeSessionId);
-              if (sessionState) {
-                sessionState.mode = mode;
-              }
-              try {
-                await db.session.update({
-                  where: { id: activeSessionId },
-                  data: {
-                    mode: mode === "meeting" ? "MEETING" : "INTERVIEW",
-                  },
-                });
-              } catch (dbErr) {
-                console.error(
-                  "Failed to update mode in DB on updateMode event:",
-                  dbErr,
-                );
-              }
-            }
+      // Handlers await the database, so run them one at a time to keep the
+      // order in which the client sent its messages.
+      let queue: Promise<void> = Promise.resolve();
 
-            if (
-              event === REALTIME_EVENTS.session.updateConfig &&
-              activeSessionId
-            ) {
-              if (typeof payload?.micTriggersAi === "boolean") {
-                realtimeManager.setMicTriggersAi(
-                  activeSessionId,
-                  payload.micTriggersAi,
-                );
-              }
-            }
+      socket.on("message", (rawMessage: Buffer, isBinary: boolean) => {
+        if (isBinary) {
+          // A misaligned chunk would shift every later sample to the wrong
+          // byte or channel, so drop it.
+          if (
+            activeSessionId &&
+            rawMessage.length > 0 &&
+            rawMessage.length % BYTES_PER_AUDIO_FRAME === 0
+          ) {
+            sendAudioToDeepgram(activeSessionId, rawMessage);
+          }
+          return;
+        }
 
-            if (event === REALTIME_EVENTS.ai.prompt && activeSessionId) {
-              const text = String(payload?.text ?? "").trim();
-              if (text) {
-                void triggerManualAiPrompt(activeSessionId, text);
-              }
-            }
+        queue = queue.then(async () => {
+          let message: { event: string; payload?: unknown };
+          try {
+            message = JSON.parse(rawMessage.toString());
+          } catch {
+            sendEvent(socket, REALTIME_EVENTS.connection.error, {
+              message: "Invalid realtime message",
+            });
+            return;
+          }
 
-            if (event === REALTIME_EVENTS.session.end && activeSessionId) {
-              const sid = activeSessionId;
-              const pendingTimer = disconnectTimers.get(sid);
-              if (pendingTimer) {
-                clearTimeout(pendingTimer);
-                disconnectTimers.delete(sid);
-              }
-
-              const durationTimer = durationTimers.get(sid);
-              if (durationTimer) {
-                clearTimeout(durationTimer);
-                durationTimers.delete(sid);
-              }
-
-              closeDeepgramSession(sid);
-              realtimeManager.removeSession(sid);
-              activeSessionId = null;
-
-              try {
-                const current = await db.session.findUnique({
-                  where: { id: sid },
-                });
-                if (current && current.status === "ACTIVE") {
-                  await endSession(sid);
-                }
-              } catch (err) {
-                console.error("Failed to finalize session on WS end:", err);
-              }
-              console.log("Session ended:", sid);
-            }
+          try {
+            await handleEvent(message.event, message.payload);
           } catch (err) {
             console.error("Gateway error:", err);
-            socket.send(
-              JSON.stringify({
-                event: REALTIME_EVENTS.connection.error,
-                payload: { message: "Invalid realtime message" },
-              }),
-            );
+            sendEvent(socket, REALTIME_EVENTS.connection.error, {
+              message: "The server could not process a realtime message.",
+            });
           }
-        },
-      );
+        });
+      });
+
+      socket.on("error", (err) => {
+        console.warn("Realtime socket error:", err.message);
+      });
 
       socket.on("close", () => {
-        console.log("Socket disconnected:", activeSessionId);
-
-        if (activeSessionId) {
-          const sessionId = activeSessionId;
-
-          const durationTimer = durationTimers.get(sessionId);
-          if (durationTimer) {
-            clearTimeout(durationTimer);
-            durationTimers.delete(sessionId);
-          }
-
-          const timer = setTimeout(async () => {
-            disconnectTimers.delete(sessionId);
-            console.log(
-              "Grace period expired, cleaning up session:",
-              sessionId,
-            );
-            closeDeepgramSession(sessionId);
-            realtimeManager.removeSession(sessionId);
-            try {
-              const current = await db.session.findUnique({
-                where: { id: sessionId },
-              });
-              if (current && current.status === "ACTIVE") {
-                await endSession(sessionId);
-              }
-            } catch (err) {
-              console.error("Error ending orphaned session after disconnect:", err);
-            }
-          }, 15000);
-
-          disconnectTimers.set(sessionId, timer);
+        // A replaced socket must not end the session of its successor.
+        if (
+          activeSessionId &&
+          realtimeManager.getSocket(activeSessionId) === socket
+        ) {
+          startDisconnectTimer(activeSessionId);
         }
       });
     },

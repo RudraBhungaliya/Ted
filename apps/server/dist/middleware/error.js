@@ -1,7 +1,7 @@
 import { logger } from "../config/logger.js";
 import { AppError } from "../utils/error.js";
 export async function errorHandler(error, request, reply) {
-    if (error instanceof AppError || (error && typeof error.statusCode === "number")) {
+    if (error instanceof AppError || (typeof error?.statusCode === "number" && error.statusCode < 500)) {
         const statusCode = error.statusCode || 400;
         return reply.status(statusCode).send({
             success: false,

@@ -20,7 +20,26 @@ import {
     UnauthorizedError,
 } from "../../utils/error.js";
 
-import { createSession } from "./auth.session.js";
+type UserRecord = Awaited<ReturnType<typeof createUser>>;
+
+/** Tokens plus the user fields that are safe to send to a client. */
+function buildAuthResult(user : UserRecord){
+    const claims = {
+        userId : user.id,
+        email : user.email,
+    };
+
+    return {
+        accessToken : generateAccessToken(claims),
+        refreshToken : generateRefreshToken(claims),
+        user : {
+            id : user.id,
+            email : user.email,
+            fullName : user.fullName,
+            createdAt : user.createdAt,
+        },
+    };
+}
 
 type SignupData = {
     name : string;
@@ -50,23 +69,7 @@ export async function signup(
         password : hashedPassword,
     });
 
-    await createSession(user.id);
-
-    const accessToken = generateAccessToken({
-        userId : user.id,
-        email : user.email,
-    });
-
-    const refreshToken = generateRefreshToken({
-        userId : user.id,
-        email : user.email,
-    });
-
-    return {
-        accessToken,
-        refreshToken,
-        user,
-    };
+    return buildAuthResult(user);
 }
 
 export async function login(
@@ -92,23 +95,7 @@ export async function login(
         throw new UnauthorizedError("Invalid email or password");
     }
 
-    await createSession(user.id);
-
-    const accessToken = generateAccessToken({
-        userId : user.id,
-        email : user.email,
-    });
-
-    const refreshToken = generateRefreshToken({
-        userId : user.id,
-        email : user.email,
-    });
-
-    return {
-        accessToken,
-        refreshToken,
-        user,
-    };
+    return buildAuthResult(user);
 }
 
 export async function loginOrSignupWithGoogle(profile: {
@@ -118,55 +105,17 @@ export async function loginOrSignupWithGoogle(profile: {
 }) {
     let user = await findUserByGoogleId(profile.sub);
 
-    if (user) {
-        await createSession(user.id);
+    if (!user) {
+        const existing = await findUserByEmail(profile.email);
 
-        const accessToken = generateAccessToken({
-            userId: user.id,
-            email: user.email,
-        });
-
-        const refreshToken = generateRefreshToken({
-            userId: user.id,
-            email: user.email,
-        });
-
-        return {
-            accessToken,
-            refreshToken,
-            user,
-        };
+        user = existing
+            ? await linkGoogleAccount(existing.id, profile.sub)
+            : await createUser({
+                fullName: profile.name,
+                email: profile.email,
+                googleId: profile.sub,
+            });
     }
 
-    user = await findUserByEmail(profile.email);
-
-    if (user) {
-        user = await linkGoogleAccount(user.id, profile.sub);
-    } else {
-        user = await createUser({
-            fullName: profile.name,
-            email: profile.email,
-            googleId: profile.sub,
-        });
-    }
-
-    await createSession(user.id);
-
-    const accessToken = generateAccessToken({
-        userId: user.id,
-        email: user.email,
-    });
-
-    const refreshToken = generateRefreshToken({
-        userId: user.id,
-        email: user.email,
-    });
-
-    return {
-        accessToken,
-        refreshToken,
-        user,
-    };
+    return buildAuthResult(user);
 }
-
-

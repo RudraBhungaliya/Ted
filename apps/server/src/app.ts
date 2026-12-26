@@ -8,6 +8,8 @@ import cookie from "@fastify/cookie";
 
 import { env } from "./config/env.js";
 
+import { isAllowedOrigin } from "./config/cors.js";
+
 import { logger } from "./config/logger.js";
 
 import { registerRoutes } from "./api/index.js";
@@ -27,11 +29,14 @@ const app = Fastify({
 
 app.setErrorHandler(errorHandler);
 
-await app.register(websocket);
+await app.register(websocket, {
+  options: { maxPayload: 1024 * 1024 },
+});
 
 await app.register(cors, {
-  origin: true,
+  origin: (origin, callback) => callback(null, isAllowedOrigin(origin)),
   credentials: true,
+  methods: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"],
 });
 
 await app.register(cookie, {

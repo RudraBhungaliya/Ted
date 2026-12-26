@@ -1,6 +1,15 @@
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { billingService } from "./billing.service.js";
 import { env } from "../../config/env.js";
+import {
+  isRazorpayConfigured,
+  isRazorpayTestMode,
+} from "../../config/razorpay.js";
+import { validateSchema } from "../../utils/validate.js";
+import {
+  createOrderSchema,
+  verifyPaymentSchema,
+} from "./validators/create-order.validator.js";
 import { getUserQuotaOverview } from "../usage/usage.service.js";
 
 export class BillingController {
@@ -44,82 +53,40 @@ export class BillingController {
   }
 
   async createOrder(request: FastifyRequest, reply: FastifyReply) {
-    const user = request.user as {
-      userId: string;
-    };
+    const { planId } = validateSchema(createOrderSchema, request.body);
+    const order = await billingService.createOrder(request.user!.userId, planId);
 
-    const { planId } = request.body as {
-      planId: string;
-    };
-
-    if (!planId) {
-      return reply.status(400).send({
-        success: false,
-        message: "planId is required.",
-      });
-    }
-
-    try {
-      const order = await billingService.createOrder(user.userId, planId);
-
-      return reply.status(201).send({
-        success: true,
-        data: order,
-      });
-    } catch (err) {
-      return reply.status(400).send({
-        success: false,
-        message:
-          err instanceof Error
-            ? err.message
-            : "Unable to create Razorpay order. Verify RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET.",
-      });
-    }
+    return reply.status(201).send({
+      success: true,
+      data: order,
+    });
   }
 
   async getConfig(request: FastifyRequest, reply: FastifyReply) {
+    const configured = isRazorpayConfigured();
+
     return reply.status(200).send({
       success: true,
       data: {
-        razorpayKeyId: env.RAZORPAY_KEY_ID,
+        configured,
+        testMode: configured && isRazorpayTestMode(),
+        razorpayKeyId: configured ? env.RAZORPAY_KEY_ID : null,
       },
     });
   }
 
   async verifyPayment(request: FastifyRequest, reply: FastifyReply) {
-    const user = request.user as {
-      userId: string;
-    };
-
     const { razorpayOrderId, razorpayPaymentId, razorpaySignature } =
-      request.body as {
-        razorpayOrderId: string;
-        razorpayPaymentId: string;
-        razorpaySignature: string;
-      };
+      validateSchema(verifyPaymentSchema, request.body);
 
-    if (!razorpayOrderId || !razorpayPaymentId || !razorpaySignature) {
-      return reply.status(400).send({
-        success: false,
-        message: "razorpayOrderId, razorpayPaymentId, and razorpaySignature are required.",
-      });
-    }
+    const result = await billingService.verifyPayment(
+      request.user!.userId,
+      razorpayOrderId,
+      razorpayPaymentId,
+      razorpaySignature,
+    );
 
-    try {
-      const result = await billingService.verifyPayment(
-        user.userId,
-        razorpayOrderId,
-        razorpayPaymentId,
-        razorpaySignature,
-      );
-
-      return reply.status(200).send(result);
-    } catch (err) {
-      return reply.status(400).send({
-        success: false,
-        message: err instanceof Error ? err.message : "Payment verification failed",
-      });
-    }
+    return reply.status(200).send(result);
   }
 }
 

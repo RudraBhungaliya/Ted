@@ -1,50 +1,29 @@
 import { redis } from "../../lib/redis.js";
 import { REDIS_KEYS } from "../../config/constants.js";
-const SESSION_TTL = 60 * 60 * 24 * 7; // 7 days
-function getSessionKey(userId) {
-    return `${REDIS_KEYS.SESSION}:${userId}`;
-}
+import { REFRESH_TOKEN_TTL_SECONDS } from "../../lib/jwt.js";
 function getRevokedKey(userId) {
     return `${REDIS_KEYS.SESSION}:revoked:${userId}`;
 }
-export async function createSession(userId) {
+/**
+ * Signs the user out everywhere: every token issued up to now stops working.
+ * The marker outlives the longest-lived token, and a later login does not
+ * remove it, so old tokens never become valid again.
+ */
+export async function revokeUserTokens(userId) {
     try {
-        await redis.del(getRevokedKey(userId));
-        await redis.set(getSessionKey(userId), Date.now().toString(), "EX", SESSION_TTL);
+        await redis.set(getRevokedKey(userId), Date.now().toString(), "EX", REFRESH_TOKEN_TTL_SECONDS);
     }
     catch (err) {
-        console.warn("Failed to write session to Redis:", err);
+        console.warn("Failed to write token revocation to Redis:", err);
     }
 }
-export async function validateSession(userId) {
+export async function isTokenRevoked(userId, issuedAtMs) {
     try {
-        const revoked = await redis.get(getRevokedKey(userId));
-        if (revoked) {
-            return false;
-        }
-        const session = await redis.get(getSessionKey(userId));
-        return !!session;
+        const revokedAt = await redis.get(getRevokedKey(userId));
+        return Boolean(revokedAt) && issuedAtMs <= Number(revokedAt);
     }
     catch (err) {
-        console.warn("Failed to read session from Redis:", err);
-        return true;
-    }
-}
-export async function isSessionRevoked(userId) {
-    try {
-        const revoked = await redis.get(getRevokedKey(userId));
-        return !!revoked;
-    }
-    catch {
+        console.warn("Revocation check skipped, Redis is unavailable:", err);
         return false;
-    }
-}
-export async function deleteSession(userId) {
-    try {
-        await redis.del(getSessionKey(userId));
-        await redis.set(getRevokedKey(userId), Date.now().toString(), "EX", SESSION_TTL);
-    }
-    catch (err) {
-        console.warn("Failed to delete session from Redis:", err);
     }
 }

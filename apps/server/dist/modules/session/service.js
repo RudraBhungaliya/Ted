@@ -1,4 +1,9 @@
 import { db } from "../../db/client.js";
+import { lockUser } from "../../db/locks.js";
+import { BadRequestError } from "../../utils/error.js";
+import { billingRepository } from "../billing/billing.repository.js";
+import { teardownRealtimeSession } from "../realtime/teardown.js";
+import { getMaxSessions, incrementUsageStats, } from "../usage/usage.service.js";
 import { generateSessionSummary } from "./summary.js";
 const SAME_SPEAKER_MERGE_WINDOW_MS = 30_000;
 function normalizeWords(text) {
@@ -101,58 +106,49 @@ function mapSessionTimeline(session) {
     const orderedTurns = [...spokenTurns, ...aiTurns, ...legacyAiTranscriptTurns].sort((a, b) => a.timestamp - b.timestamp);
     return mergeAdjacentTurns(orderedTurns);
 }
-import { billingRepository } from "../billing/billing.repository.js";
-import { SESSION_LIMITS } from "../../config/constants.js";
-import { BadRequestError } from "../../utils/error.js";
-import { incrementUsageStats } from "../usage/usage.service.js";
 export async function createSession(userId, mode) {
-    try {
-        console.log("Creating session for:", userId);
-        const isPremium = await billingRepository.hasActiveSubscription(userId);
-        const maxSessions = isPremium
-            ? SESSION_LIMITS.PREMIUM.MAX_SESSIONS
-            : SESSION_LIMITS.FREE.MAX_SESSIONS;
-        const sessionCount = await db.session.count({
-            where: {
-                userId,
-                status: { in: ["COMPLETED", "ACTIVE"] },
-            },
-        });
-        if (sessionCount >= maxSessions) {
-            throw new BadRequestError(`Session limit reached. You have used ${sessionCount} of ${maxSessions} allowed sessions. Please upgrade your plan.`);
+    const isPremium = await billingRepository.hasActiveSubscription(userId);
+    const maxSessions = getMaxSessions(isPremium);
+    const session = await db.$transaction(async (tx) => {
+        if (maxSessions !== null) {
+            // Without the lock, parallel requests could all pass the count check.
+            await lockUser(tx, userId);
+            const sessionCount = await tx.session.count({
+                where: {
+                    userId,
+                    status: { in: ["COMPLETED", "ACTIVE"] },
+                },
+            });
+            if (sessionCount >= maxSessions) {
+                throw new BadRequestError(`Session limit reached. You have used ${sessionCount} of ${maxSessions} allowed sessions. Please upgrade your plan.`);
+            }
         }
-        const session = await db.session.create({
-            data: {
-                userId,
-                mode,
-            },
-        });
-        void incrementUsageStats(userId, { sessions: 1 });
-        console.log("Session created:", session.id);
-        return session;
-    }
-    catch (err) {
-        console.error("CREATE SESSION ERROR", err);
-        throw err;
-    }
+        return tx.session.create({ data: { userId, mode } });
+    });
+    void incrementUsageStats(userId, { sessions: 1 });
+    return session;
 }
+/**
+ * Completes a session and releases its realtime resources. Safe to call more
+ * than once: the client's REST call, its WebSocket message and the disconnect
+ * timer can overlap, but usage and the summary are only recorded once.
+ */
 export async function endSession(sessionId) {
+    teardownRealtimeSession(sessionId);
     const existing = await db.session.findUnique({
         where: {
             id: sessionId,
         },
     });
-    if (!existing) {
-        return null;
-    }
-    if (existing.status === "COMPLETED") {
+    if (!existing || existing.status === "COMPLETED") {
         return existing;
     }
     const now = new Date();
     const durationSeconds = Math.max(0, Math.floor((now.getTime() - existing.startedAt.getTime()) / 1000));
-    const session = await db.session.update({
+    const claimed = await db.session.updateMany({
         where: {
             id: sessionId,
+            status: "ACTIVE",
         },
         data: {
             endedAt: now,
@@ -160,13 +156,16 @@ export async function endSession(sessionId) {
             durationSeconds,
         },
     });
-    const elapsedMinutes = Math.max(1, Math.round(durationSeconds / 60));
-    void incrementUsageStats(existing.userId, { minutes: elapsedMinutes });
-    // Generate session summary asynchronously
-    void generateSessionSummary(sessionId);
-    return session;
+    if (claimed.count > 0) {
+        const elapsedMinutes = Math.max(1, Math.round(durationSeconds / 60));
+        void incrementUsageStats(existing.userId, { minutes: elapsedMinutes });
+        // Generate session summary asynchronously
+        void generateSessionSummary(sessionId);
+    }
+    return db.session.findUnique({ where: { id: sessionId } });
 }
 export async function deleteSessionById(sessionId) {
+    teardownRealtimeSession(sessionId);
     return db.session.delete({
         where: { id: sessionId },
     });

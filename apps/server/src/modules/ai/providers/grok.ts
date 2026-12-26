@@ -1,4 +1,5 @@
 import { env } from "../../../config/env.js";
+import type { ConversationTurn, StreamTokenHandler } from "../types.js";
 
 const INTERVIEW_SYSTEM_PROMPT = `You are generating spoken interview answers for a candidate to recite live, word for word, during a real job interview.
 
@@ -17,77 +18,46 @@ STRICT RULES:
 - Plain spoken sentences only. NO markdown, NO bullet points, NO headers, NO asterisks.
 - Target length: 30-100 words unless more detail is clearly required.`;
 
-type ConversationTurn = {
-  role: "system" | "user" | "assistant";
-  text: string;
-  timestamp?: number;
-};
-
-type ChatMessage = {
-  role: string;
-  content?: string;
-  text?: string;
-};
-
 function buildGrokMessages(
-  firstArg: string | ChatMessage[],
-  secondArg: string | ((token: string) => void),
-  thirdArg?: ConversationTurn[],
-  mode: "interview" | "meeting" = "interview",
+  question: string,
+  turns: ConversationTurn[],
+  mode: "interview" | "meeting",
 ) {
-  if (Array.isArray(firstArg)) {
-    return firstArg.map((m) => ({
-      role: m.role === "model" ? "assistant" : m.role,
-      content: m.content ?? m.text ?? "",
-    }));
-  }
-
-  const question = secondArg as string;
-  const turns = thirdArg ?? [];
   const basePrompt =
     mode === "meeting" ? MEETING_SYSTEM_PROMPT : INTERVIEW_SYSTEM_PROMPT;
 
   const systemTurns = turns.filter((t) => t.role === "system");
-  const chatTurns = turns.filter((t) => t.role !== "system").slice(-4);
-
-  const systemContent =
-    systemTurns.length > 0
-      ? `${basePrompt}\n\n${systemTurns.map((t) => t.text).join("\n\n")}`
-      : basePrompt;
+  const chatTurns = turns
+    .filter((t) => t.role !== "system")
+    .slice(-env.AI_MAX_HISTORY_TURNS);
 
   return [
-    { role: "system", content: systemContent },
-    ...chatTurns.map((t) => ({
-      role: t.role === "assistant" ? "assistant" : "user",
-      content: t.text,
-    })),
+    {
+      role: "system",
+      content: [basePrompt, ...systemTurns.map((t) => t.text)].join("\n\n"),
+    },
+    ...chatTurns.map((t) => ({ role: t.role, content: t.text })),
     { role: "user", content: question },
   ];
 }
 
 export async function streamGrokResponse(
-  firstArg: string | ChatMessage[],
-  secondArg: string | ((token: string) => void),
-  thirdArg?: ConversationTurn[],
-  fourthArg?: (token: string) => void,
-  mode: "interview" | "meeting" = "interview",
+  question: string,
+  turns: ConversationTurn[],
+  onToken: StreamTokenHandler,
+  mode: "interview" | "meeting",
+  signal: AbortSignal,
 ) {
   if (!env.XAI_API_KEY) {
     throw new Error("XAI_API_KEY is not configured.");
   }
 
-  const onToken = Array.isArray(firstArg)
-    ? (secondArg as (token: string) => void)
-    : fourthArg!;
-
-  const messages = buildGrokMessages(firstArg, secondArg, thirdArg, mode);
-  const baseUrl = (env.XAI_API_BASE_URL || "https://api.x.ai/v1").replace(
-    /\/$/,
-    "",
-  );
+  const messages = buildGrokMessages(question, turns, mode);
+  const baseUrl = env.XAI_API_BASE_URL.replace(/\/$/, "");
 
   const response = await fetch(`${baseUrl}/chat/completions`, {
     method: "POST",
+    signal,
     headers: {
       Authorization: `Bearer ${env.XAI_API_KEY}`,
       "Content-Type": "application/json",
@@ -128,17 +98,14 @@ export async function streamGrokResponse(
       const dataStr = line.slice(5).trim();
       if (dataStr === "[DONE]") return;
 
+      let parsed: { choices?: Array<{ delta?: { content?: string } }> };
       try {
-        const parsed = JSON.parse(dataStr) as {
-          choices?: Array<{ delta?: { content?: string } }>;
-        };
-        const token = parsed.choices?.[0]?.delta?.content;
-        if (token) {
-          onToken(token);
-        }
+        parsed = JSON.parse(dataStr);
       } catch {
-        // Ignore partial SSE JSON lines
+        continue; // Ignore malformed SSE lines
       }
+      const token = parsed.choices?.[0]?.delta?.content;
+      if (token) onToken(token);
     }
   }
 }
@@ -148,13 +115,11 @@ export async function generateGrokJson(prompt: string): Promise<string> {
     throw new Error("XAI_API_KEY is not configured.");
   }
 
-  const baseUrl = (env.XAI_API_BASE_URL || "https://api.x.ai/v1").replace(
-    /\/$/,
-    "",
-  );
+  const baseUrl = env.XAI_API_BASE_URL.replace(/\/$/, "");
 
   const response = await fetch(`${baseUrl}/chat/completions`, {
     method: "POST",
+    signal: AbortSignal.timeout(env.AI_FIRST_TOKEN_TIMEOUT_MS),
     headers: {
       Authorization: `Bearer ${env.XAI_API_KEY}`,
       "Content-Type": "application/json",
@@ -188,5 +153,5 @@ export async function generateGrokJson(prompt: string): Promise<string> {
     throw new Error("Empty response from xAI Grok.");
   }
 
-  return content.replace(/^```json\s*/i, "").replace(/```$/i, "").trim();
+  return content;
 }

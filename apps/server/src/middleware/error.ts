@@ -7,7 +7,7 @@ export async function errorHandler(
     request : FastifyRequest,
     reply : FastifyReply, 
 ) {
-    if (error instanceof AppError || (error && typeof error.statusCode === "number")) {
+    if (error instanceof AppError || (typeof error?.statusCode === "number" && error.statusCode < 500)) {
         const statusCode = error.statusCode || 400;
         return reply.status(statusCode).send({
             success : false,

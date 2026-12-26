@@ -31,7 +31,6 @@ export type SessionState = {
   currentAiTokens: string[];
   pendingUserText: string;
   aiStreaming: boolean;
-  connected: boolean;
   mode: "interview" | "meeting";
   screenContext: string;
   micTriggersAi: boolean;

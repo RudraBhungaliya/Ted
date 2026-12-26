@@ -70,54 +70,5 @@ export class BillingRepository {
             },
         });
     }
-    async createPayment(data) {
-        return db.payment.create({
-            data,
-        });
-    }
-    async updateOrderStatus(orderId) {
-        return db.order.update({
-            where: {
-                id: orderId,
-            },
-            data: {
-                status: "PAID",
-            },
-        });
-    }
-    async createOrUpdateSubscription(userId, planId, expiresAt) {
-        const existing = await db.subscription.findUnique({
-            where: {
-                userId,
-            },
-        });
-        if (existing && existing.expiresAt && existing.expiresAt > new Date()) {
-            const remainingTime = existing.expiresAt.getTime() - Date.now();
-            expiresAt = new Date(expiresAt.getTime() + remainingTime);
-        }
-        return db.subscription.upsert({
-            where: {
-                userId,
-            },
-            update: {
-                planId,
-                status: "ACTIVE",
-                expiresAt,
-            },
-            create: {
-                userId,
-                planId,
-                status: "ACTIVE",
-                expiresAt,
-            },
-        });
-    }
-    async findPaymentByGatewayPaymentId(gatewayPaymentId) {
-        return db.payment.findUnique({
-            where: {
-                gatewayPaymentId,
-            },
-        });
-    }
 }
 export const billingRepository = new BillingRepository();

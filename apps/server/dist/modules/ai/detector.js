@@ -38,6 +38,9 @@ export function isInterviewQuestion(text) {
     return questionPatterns.some((pattern) => lower.includes(pattern));
 }
 const recentQuestions = new Map();
+export function forgetQuestions(sessionId) {
+    recentQuestions.delete(sessionId);
+}
 const QUESTION_COOLDOWN_MS = 12000;
 export function isDuplicateQuestion(sessionId, text) {
     const normalized = text.toLowerCase().trim();

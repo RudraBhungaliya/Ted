@@ -1,63 +1,38 @@
 import { redis } from "../../lib/redis.js";
 import { REDIS_KEYS } from "../../config/constants.js";
-
-const SESSION_TTL = 60 * 60 * 24 * 7; // 7 days
-
-function getSessionKey(userId: string) {
-  return `${REDIS_KEYS.SESSION}:${userId}`;
-}
+import { REFRESH_TOKEN_TTL_SECONDS } from "../../lib/jwt.js";
 
 function getRevokedKey(userId: string) {
   return `${REDIS_KEYS.SESSION}:revoked:${userId}`;
 }
 
-export async function createSession(userId: string) {
+/**
+ * Signs the user out everywhere: every token issued up to now stops working.
+ * The marker outlives the longest-lived token, and a later login does not
+ * remove it, so old tokens never become valid again.
+ */
+export async function revokeUserTokens(userId: string) {
   try {
-    await redis.del(getRevokedKey(userId));
-    await redis.set(
-      getSessionKey(userId),
-      Date.now().toString(),
-      "EX",
-      SESSION_TTL,
-    );
-  } catch (err) {
-    console.warn("Failed to write session to Redis:", err);
-  }
-}
-
-export async function validateSession(userId: string) {
-  try {
-    const revoked = await redis.get(getRevokedKey(userId));
-    if (revoked) {
-      return false;
-    }
-    const session = await redis.get(getSessionKey(userId));
-    return !!session;
-  } catch (err) {
-    console.warn("Failed to read session from Redis:", err);
-    return true;
-  }
-}
-
-export async function isSessionRevoked(userId: string): Promise<boolean> {
-  try {
-    const revoked = await redis.get(getRevokedKey(userId));
-    return !!revoked;
-  } catch {
-    return false;
-  }
-}
-
-export async function deleteSession(userId: string) {
-  try {
-    await redis.del(getSessionKey(userId));
     await redis.set(
       getRevokedKey(userId),
       Date.now().toString(),
       "EX",
-      SESSION_TTL,
+      REFRESH_TOKEN_TTL_SECONDS,
     );
   } catch (err) {
-    console.warn("Failed to delete session from Redis:", err);
+    console.warn("Failed to write token revocation to Redis:", err);
+  }
+}
+
+export async function isTokenRevoked(
+  userId: string,
+  issuedAtMs: number,
+): Promise<boolean> {
+  try {
+    const revokedAt = await redis.get(getRevokedKey(userId));
+    return Boolean(revokedAt) && issuedAtMs <= Number(revokedAt);
+  } catch (err) {
+    console.warn("Revocation check skipped, Redis is unavailable:", err);
+    return false;
   }
 }

@@ -11,50 +11,62 @@ import { saveTranscript } from "../transcript/service.js";
 import { incrementUsageStats } from "../usage/usage.service.js";
 import { db } from "../../db/client.js";
 import { env } from "../../config/env.js";
-const partialBuffers = new Map();
+import { forgetQuestions, isDuplicateQuestion } from "../ai/detector.js";
 const speechFinalTimers = new Map();
+const activeReplies = new Map();
 const QUESTION_COMMIT_DEBOUNCE_MS = Math.max(80, Number(env.AI_RESPONSE_DEBOUNCE_MS) || 150);
-export function emitPartialTranscript(sessionId, text, speakerName) {
-    partialBuffers.set(`${sessionId}:${speakerName}`, text);
+function sendToClient(sessionId, event, payload) {
+    // Looked up on every send because a reconnect replaces the socket, even in
+    // the middle of an answer.
     const socket = realtimeManager.getSocket(sessionId);
-    if (!socket)
-        return;
-    socket.send(JSON.stringify({
-        event: REALTIME_EVENTS.transcript.partial,
-        payload: {
-            sessionId,
-            text,
-            speakerName,
-            speakerType: "PARTICIPANT",
-            isFinal: false,
-            triggerAi: false,
-        },
-    }));
+    if (socket?.readyState === 1) {
+        socket.send(JSON.stringify({ event, payload }));
+    }
+}
+/** Cancels the pending trigger and any running AI request of a session. */
+export function clearTranscriptState(sessionId) {
+    clearTimeout(speechFinalTimers.get(sessionId));
+    speechFinalTimers.delete(sessionId);
+    activeReplies.get(sessionId)?.abort(new Error("Session ended"));
+    activeReplies.delete(sessionId);
+    forgetQuestions(sessionId);
+}
+export function emitPartialTranscript(sessionId, text, speakerName) {
+    sendToClient(sessionId, REALTIME_EVENTS.transcript.partial, {
+        sessionId,
+        text,
+        speakerName,
+        speakerType: "PARTICIPANT",
+        isFinal: false,
+        triggerAi: false,
+    });
 }
 export function emitTranscriptEvent(sessionId, payload) {
-    const socket = realtimeManager.getSocket(sessionId);
-    if (!socket)
-        return;
     const event = payload.isFinal
         ? REALTIME_EVENTS.transcript.final
         : REALTIME_EVENTS.transcript.partial;
-    socket.send(JSON.stringify({ event, payload }));
+    sendToClient(sessionId, event, payload);
 }
 export function appendInterviewerSegment(sessionId, text) {
     realtimeManager.appendFinalSegment(sessionId, text);
 }
-export async function trackUserSpeech(sessionId, text) {
+export function trackUserSpeech(sessionId, text) {
     realtimeManager.appendUserTurn(sessionId, text);
 }
 export function emitSpeechFinal(sessionId) {
-    const existing = speechFinalTimers.get(sessionId);
-    if (existing)
-        clearTimeout(existing);
-    const timer = setTimeout(async () => {
+    clearTimeout(speechFinalTimers.get(sessionId));
+    speechFinalTimers.set(sessionId, setTimeout(() => {
         speechFinalTimers.delete(sessionId);
-        await triggerAiReply(sessionId);
-    }, QUESTION_COMMIT_DEBOUNCE_MS);
-    speechFinalTimers.set(sessionId, timer);
+        triggerAiReply(sessionId).catch((err) => {
+            console.error("[Transcript] AI reply failed:", err);
+        });
+    }, QUESTION_COMMIT_DEBOUNCE_MS));
+}
+/** Answers a question that was asked while no reply could be started. */
+export function resumePendingQuestion(sessionId) {
+    if (realtimeManager.hasPendingQuestion(sessionId)) {
+        emitSpeechFinal(sessionId);
+    }
 }
 export async function triggerManualAiPrompt(sessionId, promptText) {
     const trimmed = promptText.trim();
@@ -62,6 +74,8 @@ export async function triggerManualAiPrompt(sessionId, promptText) {
         return;
     await saveTranscript(sessionId, "Prompt", "PARTICIPANT", trimmed);
     realtimeManager.appendFinalSegment(sessionId, trimmed);
+    // The user may deliberately ask the same thing twice.
+    forgetQuestions(sessionId);
     emitTranscriptEvent(sessionId, {
         sessionId,
         text: trimmed,
@@ -73,85 +87,72 @@ export async function triggerManualAiPrompt(sessionId, promptText) {
     await triggerAiReply(sessionId);
 }
 async function triggerAiReply(sessionId) {
-    if (realtimeManager.isAiStreaming(sessionId)) {
-        console.log("[Transcript] AI already streaming for", sessionId, "— skipping.");
+    const session = realtimeManager.getSession(sessionId);
+    const socket = realtimeManager.getSocket(sessionId);
+    // In both cases the question stays pending: it is picked up when the current
+    // answer ends, or when the client reconnects.
+    if (!session || session.aiStreaming || socket?.readyState !== 1) {
         return;
     }
     const question = realtimeManager.commitUserTurn(sessionId);
-    if (!question.trim()) {
+    if (!question)
         return;
+    // One sentence can arrive twice: through system audio and, picked up by the
+    // microphone, on the mic channel.
+    if (isDuplicateQuestion(sessionId, question))
+        return;
+    // The question is passed separately, so leave it out of the history.
+    const history = [...session.turns];
+    if (history[history.length - 1]?.text === question)
+        history.pop();
+    const screenContext = session.screenContext.trim();
+    if (screenContext) {
+        history.unshift({
+            role: "system",
+            text: `Current screen context:\n${screenContext}`,
+            timestamp: Date.now(),
+        });
     }
-    const turns = realtimeManager.getTurns(sessionId);
-    const socket = realtimeManager.getSocket(sessionId);
-    if (!socket)
-        return;
-    const session = realtimeManager.getSession(sessionId);
-    const mode = session?.mode === "meeting" ? "meeting" : "interview";
-    const screenContext = realtimeManager.getScreenContext(sessionId);
-    const turnsWithContext = screenContext.trim()
-        ? [
-            {
-                role: "system",
-                text: `Current screen context:\n${screenContext.trim()}`,
-                timestamp: Date.now(),
-            },
-            ...turns,
-        ]
-        : turns;
+    const reply = new AbortController();
+    activeReplies.set(sessionId, reply);
     realtimeManager.setAiStreaming(sessionId, true);
-    socket.send(JSON.stringify({
-        event: REALTIME_EVENTS.ai.start,
-        payload: { sessionId },
-    }));
+    sendToClient(sessionId, REALTIME_EVENTS.ai.start, { sessionId });
     try {
-        const providerMeta = await streamConversationalReply(sessionId, question, turnsWithContext, (token) => {
+        const { provider, model } = await streamConversationalReply(question, history, (token) => {
             realtimeManager.appendAiToken(sessionId, token);
-            if (socket.readyState === 1) {
-                socket.send(JSON.stringify({
-                    event: REALTIME_EVENTS.ai.token,
-                    payload: { sessionId, token },
-                }));
-            }
-        }, mode);
+            sendToClient(sessionId, REALTIME_EVENTS.ai.token, { sessionId, token });
+        }, session.mode, reply.signal);
         const fullAiReply = realtimeManager.finalizeAiTurn(sessionId);
         if (fullAiReply.trim()) {
             await db.aiMessage.create({
-                data: {
-                    sessionId,
-                    provider: providerMeta.provider,
-                    model: providerMeta.model,
-                    text: fullAiReply,
-                },
+                data: { sessionId, provider, model, text: fullAiReply },
             });
             await saveTranscript(sessionId, "Ted (AI)", "AI", fullAiReply);
-            if (session?.userId) {
+            if (session.userId) {
                 const approxTokens = Math.max(1, Math.ceil((question.length + fullAiReply.length) / 4));
                 void incrementUsageStats(session.userId, { tokens: approxTokens });
             }
         }
-        if (socket.readyState === 1) {
-            socket.send(JSON.stringify({
-                event: REALTIME_EVENTS.ai.end,
-                payload: { sessionId },
-            }));
-        }
+        sendToClient(sessionId, REALTIME_EVENTS.ai.end, { sessionId });
     }
     catch (err) {
+        if (reply.signal.aborted)
+            return; // The session is gone
         console.error("[Transcript] AI stream error:", err);
         realtimeManager.finalizeAiTurn(sessionId);
-        if (socket.readyState === 1) {
-            socket.send(JSON.stringify({
-                event: REALTIME_EVENTS.ai.error,
-                payload: {
-                    sessionId,
-                    message: err instanceof Error && err.message
-                        ? err.message
-                        : "AI response failed. Please check your AI API keys.",
-                },
-            }));
-        }
+        forgetQuestions(sessionId); // Let the same question be asked again
+        sendToClient(sessionId, REALTIME_EVENTS.ai.error, {
+            sessionId,
+            message: err instanceof Error && err.message
+                ? err.message
+                : "AI response failed. Please check your AI API keys.",
+        });
     }
     finally {
-        realtimeManager.setAiStreaming(sessionId, false);
+        if (activeReplies.get(sessionId) === reply) {
+            activeReplies.delete(sessionId);
+            realtimeManager.setAiStreaming(sessionId, false);
+            resumePendingQuestion(sessionId);
+        }
     }
 }

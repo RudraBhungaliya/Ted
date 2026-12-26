@@ -48,6 +48,10 @@ const recentQuestions = new Map<
   }
 >();
 
+export function forgetQuestions(sessionId: string) {
+  recentQuestions.delete(sessionId);
+}
+
 const QUESTION_COOLDOWN_MS = 12000;
 
 export function isDuplicateQuestion(sessionId: string, text: string) {

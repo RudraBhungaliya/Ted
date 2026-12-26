@@ -1,9 +1,6 @@
-import { GoogleGenAI } from "@google/genai";
-import { env } from "../../config/env.js";
+import { z } from "zod";
+import { generateAiJson } from "../ai/json.js";
 import { realtimeManager } from "../realtime/manager.js";
-import { generateGrokJson } from "../ai/providers/grok.js";
-
-const ai = new GoogleGenAI({ apiKey: env.GEMINI_API_KEY || "dummy_gemini_key" });
 
 type ScreenAnalysisInput = {
   sessionId: string;
@@ -19,8 +16,14 @@ type ScreenAnalysisResult = {
   ocrText?: string;
 };
 
+const screenAnalysisSchema = z.object({
+  headline: z.string().default(""),
+  analysis: z.string().trim().min(1),
+  suggestedAction: z.string().default(""),
+});
+
 function parseDataUrl(image: string) {
-  const match = image.match(/^data:(.+);base64,(.+)$/);
+  const match = image.match(/^data:([^;,]+);base64,(.+)$/);
   if (match) {
     return {
       mimeType: match[1],
@@ -54,56 +57,14 @@ Return valid JSON with these exact keys:
   "suggestedAction": "one concrete immediate step or key insight for the user"
 }`;
 
-  let result: ScreenAnalysisResult | null = null;
-
-  if (env.GEMINI_API_KEY && (input.image || cleanOcr)) {
-    try {
-      const parts: any[] = [{ text: promptText }];
-      if (input.image) {
-        const { mimeType, data } = parseDataUrl(input.image);
-        parts.push({ inlineData: { mimeType, data } });
-      }
-      const response = await ai.models.generateContent({
-        model: "gemini-2.5-flash",
-        contents: [
-          {
-            role: "user",
-            parts,
-          },
-        ],
-        config: {
-          thinkingConfig: { thinkingBudget: 0 },
-          responseMimeType: "application/json",
-        },
-      });
-
-      if (response.text) {
-        const cleaned = response.text
-          .replace(/^```json\s*/i, "")
-          .replace(/^```\s*/i, "")
-          .replace(/```$/i, "")
-          .trim();
-        result = JSON.parse(cleaned) as ScreenAnalysisResult;
-      }
-    } catch (err) {
-      console.warn(
-        "[Screen] Gemini Vision analysis failed, trying fallback:",
-        err instanceof Error ? err.message : err,
-      );
-    }
-  }
-
-  if (!result && env.XAI_API_KEY && (cleanOcr || input.transcript.trim())) {
-    try {
-      const grokText = await generateGrokJson(promptText);
-      result = JSON.parse(grokText) as ScreenAnalysisResult;
-    } catch (err) {
-      console.warn(
-        "[Screen] Grok fallback analysis failed:",
-        err instanceof Error ? err.message : err,
-      );
-    }
-  }
+  let result: ScreenAnalysisResult | null = await generateAiJson({
+    label: "Screen",
+    prompt: promptText,
+    schema: screenAnalysisSchema,
+    image: input.image ? parseDataUrl(input.image) : undefined,
+    // Grok cannot see the image, so it needs some text to work with.
+    allowGrok: Boolean(cleanOcr || input.transcript.trim()),
+  });
 
   if (!result) {
     result = {
@@ -119,9 +80,9 @@ Return valid JSON with these exact keys:
   result.ocrText = cleanOcr || undefined;
 
   const screenContext = [
-    result.headline?.trim() ? `Headline: ${result.headline.trim()}` : "",
-    result.analysis?.trim() ? `Analysis: ${result.analysis.trim()}` : "",
-    result.suggestedAction?.trim()
+    result.headline.trim() ? `Headline: ${result.headline.trim()}` : "",
+    result.analysis.trim() ? `Analysis: ${result.analysis.trim()}` : "",
+    result.suggestedAction.trim()
       ? `Suggested action: ${result.suggestedAction.trim()}`
       : "",
     cleanOcr ? `OCR Screen Text:\n${cleanOcr.slice(0, 1200)}` : "",

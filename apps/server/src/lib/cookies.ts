@@ -1,4 +1,6 @@
 import { FastifyReply } from "fastify";
+import { isProduction } from "../config/env.js";
+
 const ACCESS_COOKIE = "ted_access_token";
 const REFRESH_COOKIE = "ted_refresh_token";
 
@@ -10,7 +12,7 @@ export function setAuthCookies(
     (reply as any).setCookie(ACCESS_COOKIE, accessToken, {
         path : "/",
         httpOnly : true,
-        secure : false,
+        secure : isProduction,
         sameSite : "lax",
         maxAge : 7 * 24 * 60 * 60, // week
     });
@@ -21,7 +23,7 @@ export function setAuthCookies(
         {
             path: "/",
             httpOnly: true,
-            secure: false,
+            secure: isProduction,
             sameSite: "lax",
             maxAge: 7 * 24 * 60 * 60,
         }

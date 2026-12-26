@@ -18,6 +18,14 @@ export class UnauthorizedError extends AppError{
     }
 }
 
+export class ForbiddenError extends AppError{
+    constructor(
+        message = "Forbidden",
+    ){
+        super(message, 403);
+    }
+}
+
 export class BadRequestError extends AppError{
     constructor(
         message = "Bad Request"
@@ -30,6 +38,22 @@ export class NotFoundError extends AppError{
     constructor(
         message = "Not Found"
     ){
-        super(message, 403);
+        super(message, 404);
+    }
+}
+
+export class BadGatewayError extends AppError{
+    constructor(
+        message = "Bad Gateway"
+    ){
+        super(message, 502);
+    }
+}
+
+export class ServiceUnavailableError extends AppError{
+    constructor(
+        message = "Service Unavailable"
+    ){
+        super(message, 503);
     }
 }

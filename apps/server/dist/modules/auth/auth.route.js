@@ -2,29 +2,48 @@ import { signupSchema, loginSchema, } from "./auth.schema.js";
 import { signup, login, loginOrSignupWithGoogle, } from "./auth.service.js";
 import { validateSchema, } from "../../utils/validate.js";
 import { verifyRefreshToken, verifyToken, generateAccessToken, } from "../../lib/jwt.js";
-import { createSession, deleteSession, isSessionRevoked, } from "./auth.session.js";
+import { revokeUserTokens, isTokenRevoked, } from "./auth.session.js";
 import { getUserQuotaOverview } from "../usage/usage.service.js";
 import { ACCESS_COOKIE, REFRESH_COOKIE, } from "../../lib/cookies.js";
 import { setAuthCookies, clearAuthCookie, } from "../../lib/cookies.js";
-import { authMiddleware, } from "../../middleware/auth.js";
-import { env } from "../../config/env.js";
+import { authMiddleware, readBearerToken, } from "../../middleware/auth.js";
+import { randomBytes } from "node:crypto";
+import { env, isProduction } from "../../config/env.js";
 import { exchangeGoogleCodeForTokens, getGoogleUserProfile, } from "../../lib/oauth.js";
+const OAUTH_STATE_COOKIE = "ted_oauth_state";
 export async function authRoutes(app) {
     app.get("/google", async (_, reply) => {
         if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET) {
             return reply.redirect(`${env.CLIENT_REDIRECT_URL}/login?error=google_not_configured`);
         }
-        const authUrl = `https://accounts.google.com/o/oauth2/v2/auth?client_id=${env.GOOGLE_CLIENT_ID}&redirect_uri=${encodeURIComponent(env.GOOGLE_REDIRECT_URI)}&response_type=code&scope=openid%20profile%20email&prompt=select_account`;
+        // Ties the callback to the browser that started the login.
+        const state = randomBytes(16).toString("hex");
+        reply.setCookie(OAUTH_STATE_COOKIE, state, {
+            path: "/api/auth/google",
+            httpOnly: true,
+            secure: isProduction,
+            sameSite: "lax",
+            maxAge: 10 * 60,
+        });
+        const authUrl = `https://accounts.google.com/o/oauth2/v2/auth?client_id=${env.GOOGLE_CLIENT_ID}&redirect_uri=${encodeURIComponent(env.GOOGLE_REDIRECT_URI)}&response_type=code&scope=openid%20profile%20email&prompt=select_account&state=${state}`;
         return reply.redirect(authUrl);
     });
     app.get("/google/callback", async (request, reply) => {
-        const { code } = request.query;
+        const { code, state } = request.query;
+        const expectedState = request.cookies[OAUTH_STATE_COOKIE];
+        reply.clearCookie(OAUTH_STATE_COOKIE, { path: "/api/auth/google" });
+        if (!state || state !== expectedState) {
+            return reply.redirect(`${env.CLIENT_REDIRECT_URL}/login?error=invalid_state`);
+        }
         if (!code) {
             return reply.redirect(`${env.CLIENT_REDIRECT_URL}/login?error=no_code`);
         }
         try {
             const tokens = await exchangeGoogleCodeForTokens(code);
             const profile = await getGoogleUserProfile(tokens.access_token);
+            if (!profile.email_verified) {
+                return reply.redirect(`${env.CLIENT_REDIRECT_URL}/login?error=email_not_verified`);
+            }
             const result = await loginOrSignupWithGoogle({
                 sub: profile.sub,
                 name: profile.name,
@@ -66,17 +85,12 @@ export async function authRoutes(app) {
     });
     app.post("/logout", async (request, reply) => {
         try {
-            let token = request.cookies?.[ACCESS_COOKIE];
-            if (!token && request.headers.authorization) {
-                const parts = request.headers.authorization.split(" ");
-                if (parts.length === 2 && parts[0].toLowerCase() === "bearer") {
-                    token = parts[1];
-                }
-            }
+            const token = request.cookies[ACCESS_COOKIE] ?? readBearerToken(request);
             if (token) {
                 const payload = verifyToken(token);
-                if (payload?.userId) {
-                    await deleteSession(payload.userId);
+                // An already revoked token must not sign out newer logins.
+                if (!(await isTokenRevoked(payload.userId, payload.issuedAtMs))) {
+                    await revokeUserTokens(payload.userId);
                 }
             }
         }
@@ -110,14 +124,13 @@ export async function authRoutes(app) {
                 });
             }
             const payload = verifyRefreshToken(refreshToken);
-            const revoked = await isSessionRevoked(payload.userId);
+            const revoked = await isTokenRevoked(payload.userId, payload.issuedAtMs);
             if (revoked) {
                 return reply.status(401).send({
                     success: false,
                     message: "Session has been signed out",
                 });
             }
-            await createSession(payload.userId);
             const accessToken = generateAccessToken({
                 userId: payload.userId,
                 email: payload.email,
@@ -125,7 +138,7 @@ export async function authRoutes(app) {
             reply.setCookie(ACCESS_COOKIE, accessToken, {
                 path: "/",
                 httpOnly: true,
-                secure: false,
+                secure: isProduction,
                 sameSite: "lax",
                 maxAge: 7 * 24 * 60 * 60,
             });

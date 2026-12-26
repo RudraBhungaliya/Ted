@@ -56,21 +56,20 @@ function mergeConversationTurns(turns) {
 class RealtimeManager {
     sessions = new Map();
     sockets = new Map();
-    createSession(sessionId, mode = "interview", userId) {
-        this.sessions.set(sessionId, {
-            sessionId,
-            userId,
-            turns: [],
-            currentAiTokens: [],
-            pendingUserText: "",
-            aiStreaming: false,
-            connected: true,
-            mode,
-            screenContext: "",
-            micTriggersAi: false,
-        });
+    disconnectTimers = new Map();
+    startDisconnectTimer(sessionId, delayMs, onExpired) {
+        this.cancelDisconnectTimer(sessionId);
+        this.disconnectTimers.set(sessionId, setTimeout(() => {
+            this.disconnectTimers.delete(sessionId);
+            onExpired();
+        }, delayMs));
     }
-    async restoreSession(sessionId, defaultMode = "interview") {
+    cancelDisconnectTimer(sessionId) {
+        clearTimeout(this.disconnectTimers.get(sessionId));
+        this.disconnectTimers.delete(sessionId);
+    }
+    /** Loads a session's state from the database unless it is already live. */
+    async restoreSession(sessionId) {
         if (this.sessions.has(sessionId)) {
             return true;
         }
@@ -91,6 +90,9 @@ class RealtimeManager {
         });
         if (!session)
             return false;
+        // Another connection may have restored it while this query was running.
+        if (this.sessions.has(sessionId))
+            return true;
         const interviewerTurns = session.transcripts
             .filter((t) => t.speakerType === "PARTICIPANT")
             .map((t) => ({
@@ -125,7 +127,6 @@ class RealtimeManager {
             currentAiTokens: [],
             pendingUserText: "",
             aiStreaming: false,
-            connected: true,
             mode,
             screenContext: "",
             micTriggersAi: false,
@@ -151,6 +152,9 @@ class RealtimeManager {
         });
         session.pendingUserText = "";
         return text;
+    }
+    hasPendingQuestion(sessionId) {
+        return Boolean(this.sessions.get(sessionId)?.pendingUserText.trim());
     }
     getLatestUserTurn(sessionId) {
         const session = this.sessions.get(sessionId);

@@ -1,8 +1,22 @@
-import { GoogleGenAI } from "@google/genai";
-import { env } from "../../config/env.js";
+import { z } from "zod";
 import { db } from "../../db/client.js";
-import { generateGrokJson } from "../ai/providers/grok.js";
-const ai = new GoogleGenAI({ apiKey: env.GEMINI_API_KEY || "dummy_gemini_key" });
+import { generateAiJson } from "../ai/json.js";
+// Models sometimes answer "85/100", 85.5 or "high"; the database needs an int.
+const scoreSchema = z.preprocess((value) => {
+    const score = typeof value === "string" ? parseFloat(value) : value;
+    return typeof score === "number" && Number.isFinite(score)
+        ? Math.round(Math.max(0, Math.min(100, score)))
+        : undefined;
+}, z.number().optional());
+const summarySchema = z.object({
+    title: z.string().trim().optional().catch(undefined),
+    overview: z.string().trim().min(1),
+    keyPoints: z.array(z.string()).catch([]),
+    actionItems: z.array(z.string()).catch([]),
+    overallScore: scoreSchema,
+    communicationScore: scoreSchema,
+    technicalScore: scoreSchema,
+});
 export async function generateSessionSummary(sessionId) {
     let totalWords = 0;
     let fillerCount = 0;
@@ -175,35 +189,14 @@ Provide the response in the following JSON format:
 Return ONLY valid JSON.
 `;
         // 4. Request JSON from Gemini (with automatic xAI Grok fallback)
-        let contentText;
-        if (env.GEMINI_API_KEY) {
-            try {
-                const response = await ai.models.generateContent({
-                    model: "gemini-2.5-flash",
-                    contents: prompt,
-                    config: {
-                        thinkingConfig: { thinkingBudget: 0 },
-                        responseMimeType: "application/json",
-                    },
-                });
-                contentText = response.text;
-            }
-            catch (geminiErr) {
-                console.warn("[Summary] Gemini summary failed, attempting Grok fallback:", geminiErr instanceof Error ? geminiErr.message : geminiErr);
-            }
+        const json = await generateAiJson({
+            label: "Summary",
+            prompt,
+            schema: summarySchema,
+        });
+        if (!json) {
+            throw new Error("No AI provider returned a usable summary.");
         }
-        if (!contentText && env.XAI_API_KEY) {
-            contentText = await generateGrokJson(prompt);
-        }
-        if (!contentText) {
-            throw new Error("Received empty response from AI providers for summary generation.");
-        }
-        const cleanedJson = contentText
-            .replace(/^```json\s*/i, "")
-            .replace(/^```\s*/i, "")
-            .replace(/```$/i, "")
-            .trim();
-        const json = JSON.parse(cleanedJson);
         if (json.title) {
             await db.session.update({
                 where: { id: sessionId },
@@ -217,18 +210,18 @@ Return ONLY valid JSON.
             },
             create: {
                 sessionId,
-                overview: json.overview ?? "No overview generated.",
-                keyPoints: json.keyPoints ?? [],
-                actionItems: json.actionItems ?? [],
+                overview: json.overview,
+                keyPoints: json.keyPoints,
+                actionItems: json.actionItems,
             },
             update: {
-                overview: json.overview ?? "No overview generated.",
-                keyPoints: json.keyPoints ?? [],
-                actionItems: json.actionItems ?? [],
+                overview: json.overview,
+                keyPoints: json.keyPoints,
+                actionItems: json.actionItems,
             },
         });
-        const finalTechnicalScore = Number(json.technicalScore ?? json.overallScore ?? 80);
-        const finalCommunicationScore = Number(json.communicationScore ?? json.overallScore ?? 80);
+        const finalTechnicalScore = json.technicalScore ?? json.overallScore ?? 80;
+        const finalCommunicationScore = json.communicationScore ?? json.overallScore ?? 80;
         // 6. Save to PostgreSQL db for analytics
         await db.sessionAnalytics.upsert({
             where: {
@@ -256,8 +249,14 @@ Return ONLY valid JSON.
         console.error("Failed to generate session summary and analytics:", error);
         // Fallback summary and analytics on failure so we don't crash
         try {
-            const existing = await db.session.findUnique({ where: { id: sessionId } });
-            const fallbackTitle = existing?.mode === "MEETING" ? "Quick Meeting Session" : "Quick Interview Session";
+            const existing = await db.session.findUnique({
+                where: { id: sessionId },
+                include: { summary: true },
+            });
+            // Session deleted meanwhile, or a failed regeneration: keep what is there.
+            if (!existing || existing.summary)
+                return;
+            const fallbackTitle = existing.mode === "MEETING" ? "Quick Meeting Session" : "Quick Interview Session";
             await db.session.update({
                 where: { id: sessionId },
                 data: { title: fallbackTitle },

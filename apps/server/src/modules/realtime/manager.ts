@@ -72,29 +72,30 @@ class RealtimeManager {
 
   private sockets = new Map<string, WebSocket>();
 
-  createSession(
+  private disconnectTimers = new Map<string, NodeJS.Timeout>();
+
+  startDisconnectTimer(
     sessionId: string,
-    mode: "interview" | "meeting" = "interview",
-    userId?: string,
+    delayMs: number,
+    onExpired: () => void,
   ) {
-    this.sessions.set(sessionId, {
+    this.cancelDisconnectTimer(sessionId);
+    this.disconnectTimers.set(
       sessionId,
-      userId,
-      turns: [],
-      currentAiTokens: [],
-      pendingUserText: "",
-      aiStreaming: false,
-      connected: true,
-      mode,
-      screenContext: "",
-      micTriggersAi: false,
-    });
+      setTimeout(() => {
+        this.disconnectTimers.delete(sessionId);
+        onExpired();
+      }, delayMs),
+    );
   }
 
-  async restoreSession(
-    sessionId: string,
-    defaultMode: "interview" | "meeting" = "interview",
-  ): Promise<boolean> {
+  cancelDisconnectTimer(sessionId: string) {
+    clearTimeout(this.disconnectTimers.get(sessionId));
+    this.disconnectTimers.delete(sessionId);
+  }
+
+  /** Loads a session's state from the database unless it is already live. */
+  async restoreSession(sessionId: string): Promise<boolean> {
     if (this.sessions.has(sessionId)) {
       return true;
     }
@@ -116,6 +117,8 @@ class RealtimeManager {
     });
 
     if (!session) return false;
+    // Another connection may have restored it while this query was running.
+    if (this.sessions.has(sessionId)) return true;
 
     const interviewerTurns: ConversationTurn[] = session.transcripts
       .filter((t) => t.speakerType === "PARTICIPANT")
@@ -161,7 +164,6 @@ class RealtimeManager {
       currentAiTokens: [],
       pendingUserText: "",
       aiStreaming: false,
-      connected: true,
       mode,
       screenContext: "",
       micTriggersAi: false,
@@ -194,6 +196,10 @@ class RealtimeManager {
     });
     session.pendingUserText = "";
     return text;
+  }
+
+  hasPendingQuestion(sessionId: string): boolean {
+    return Boolean(this.sessions.get(sessionId)?.pendingUserText.trim());
   }
 
   getLatestUserTurn(sessionId: string): string {

@@ -1,45 +1,46 @@
 import { streamGeminiResponse } from "./gemini.js";
 import { streamGrokResponse } from "./grok.js";
+import { streamWithTimeout } from "../stream.js";
 import { env } from "../../../config/env.js";
-export async function streamAiProvider(messages, onToken) {
-    if (env.GEMINI_API_KEY) {
+const PROVIDERS = [
+    {
+        provider: "gemini",
+        model: "gemini-2.5-flash",
+        isConfigured: () => Boolean(env.GEMINI_API_KEY),
+        stream: streamGeminiResponse,
+    },
+    {
+        provider: "xai",
+        model: "grok-3-mini",
+        isConfigured: () => Boolean(env.XAI_API_KEY),
+        stream: streamGrokResponse,
+    },
+];
+/**
+ * Streams an answer from the first provider that works. Falls back to the next
+ * one only while nothing has been shown to the user yet.
+ */
+export async function streamConversationalReply(question, turns, onToken, mode, sessionSignal) {
+    let lastError = new Error("No AI provider API key configured (GEMINI_API_KEY or XAI_API_KEY).");
+    for (const { provider, model, isConfigured, stream } of PROVIDERS) {
+        if (!isConfigured())
+            continue;
+        let emittedAny = false;
         try {
-            await streamGeminiResponse(messages, onToken);
-            return { provider: "gemini", model: "gemini-2.5-flash" };
+            await streamWithTimeout((emit, signal) => stream(question, turns, emit, mode, signal), (token) => {
+                emittedAny = true;
+                onToken(token);
+            }, env.AI_FIRST_TOKEN_TIMEOUT_MS, sessionSignal);
+            if (!emittedAny)
+                throw new Error(`${provider} returned an empty answer.`);
+            return { provider, model };
         }
-        catch (geminiErr) {
-            console.warn("[AI Provider] Gemini stream failed, attempting Grok fallback:", geminiErr instanceof Error ? geminiErr.message : geminiErr);
-            if (!env.XAI_API_KEY)
-                throw geminiErr;
-        }
-    }
-    if (env.XAI_API_KEY) {
-        await streamGrokResponse(messages, onToken);
-        return { provider: "xai", model: "grok-3-mini" };
-    }
-    throw new Error("No AI provider API key configured (GEMINI_API_KEY or XAI_API_KEY).");
-}
-export async function streamConversationalReply(sessionId, question, turns, onToken, mode = "interview") {
-    let emittedAny = false;
-    const wrappedOnToken = (token) => {
-        emittedAny = true;
-        onToken(token);
-    };
-    if (env.GEMINI_API_KEY) {
-        try {
-            await streamGeminiResponse(sessionId, question, turns, wrappedOnToken, mode);
-            return { provider: "gemini", model: "gemini-2.5-flash" };
-        }
-        catch (geminiErr) {
-            console.warn("[AI Provider] Gemini stream failed:", geminiErr instanceof Error ? geminiErr.message : geminiErr);
-            if (emittedAny || !env.XAI_API_KEY) {
-                throw geminiErr;
-            }
+        catch (err) {
+            if (sessionSignal.aborted || emittedAny)
+                throw err;
+            console.warn(`[AI Provider] ${provider} stream failed:`, err instanceof Error ? err.message : err);
+            lastError = err;
         }
     }
-    if (env.XAI_API_KEY) {
-        await streamGrokResponse(sessionId, question, turns, wrappedOnToken, mode);
-        return { provider: "xai", model: "grok-3-mini" };
-    }
-    throw new Error("No AI provider API key configured (GEMINI_API_KEY or XAI_API_KEY).");
+    throw lastError;
 }

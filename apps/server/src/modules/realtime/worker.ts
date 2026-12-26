@@ -1,5 +1,7 @@
 import { subscribeEvent, REDIS_CHANNELS } from "./redis.js";
 
+import { realtimeManager } from "./manager.js";
+
 import { initializeDeepgramSession, sendAudioToDeepgram } from "./deepgram.js";
 
 export async function startRealtimeWorker() {
@@ -11,6 +13,9 @@ export async function startRealtimeWorker() {
       async (payload) => {
         try {
           console.log("Worker received audio event:", payload.sessionId);
+
+          // Without a live session nothing would ever close the stream again.
+          if (!realtimeManager.getSession(payload.sessionId)) return;
 
           initializeDeepgramSession(payload.sessionId);
 

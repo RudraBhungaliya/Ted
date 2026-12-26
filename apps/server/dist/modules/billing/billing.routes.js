@@ -1,5 +1,6 @@
 import { billingController } from "./billing.controller.js";
 import { webhookController } from "./webhook.controller.js";
+import { BadRequestError } from "../../utils/error.js";
 import { authMiddleware } from "../../middleware/auth.js";
 export async function billingRoutes(fastify) {
     // Capture raw body for signature verification inside this plugin context
@@ -7,11 +8,10 @@ export async function billingRoutes(fastify) {
         try {
             const bodyStr = typeof body === "string" ? body : body.toString("utf8");
             req.rawBody = bodyStr;
-            const json = JSON.parse(bodyStr);
-            done(null, json);
+            done(null, JSON.parse(bodyStr));
         }
-        catch (err) {
-            done(err, undefined);
+        catch {
+            done(new BadRequestError("Request body is not valid JSON"), undefined);
         }
     });
     fastify.get("/plans", billingController.getPlans.bind(billingController));

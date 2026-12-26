@@ -2,6 +2,7 @@ import type { FastifyInstance } from "fastify";
 
 import { billingController } from "./billing.controller.js";
 import { webhookController } from "./webhook.controller.js";
+import { BadRequestError } from "../../utils/error.js";
 import { authMiddleware } from "../../middleware/auth.js";
 
 export async function billingRoutes(fastify: FastifyInstance) {
@@ -12,11 +13,10 @@ export async function billingRoutes(fastify: FastifyInstance) {
     (req, body, done) => {
       try {
         const bodyStr = typeof body === "string" ? body : body.toString("utf8");
-        (req as any).rawBody = bodyStr;
-        const json = JSON.parse(bodyStr);
-        done(null, json);
-      } catch (err) {
-        done(err as Error, undefined);
+        req.rawBody = bodyStr;
+        done(null, JSON.parse(bodyStr));
+      } catch {
+        done(new BadRequestError("Request body is not valid JSON"), undefined);
       }
     }
   );

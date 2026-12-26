@@ -1,5 +1,5 @@
 import { authMiddleware } from "../../middleware/auth.js";
-import { db } from "../../db/client.js";
+import { assertSessionOwner } from "./ownership.js";
 import { createSessionController, endSessionController, getSessionController, getUserSessionsController, getActiveSessionController, deleteSessionController, regenerateSummaryController, } from "./controller.js";
 export async function sessionRoutes(app) {
     // 1. POST: /api/session/create
@@ -17,24 +17,9 @@ export async function sessionRoutes(app) {
     // 2. POST: /api/session/end/:sessionId
     app.post("/end/:sessionId", {
         preHandler: authMiddleware,
-    }, async (request, reply) => {
+    }, async (request) => {
         const { sessionId } = request.params;
-        const existing = await db.session.findUnique({
-            where: { id: sessionId },
-            select: { userId: true },
-        });
-        if (!existing) {
-            return reply.status(404).send({
-                success: false,
-                message: "Session not found",
-            });
-        }
-        if (existing.userId !== request.user.userId) {
-            return reply.status(403).send({
-                success: false,
-                message: "Forbidden",
-            });
-        }
+        await assertSessionOwner(sessionId, request.user.userId);
         const session = await endSessionController(sessionId);
         return {
             success: true,
@@ -54,43 +39,19 @@ export async function sessionRoutes(app) {
     // 4. GET: /api/session/user/all
     app.get("/user/all", {
         preHandler: authMiddleware,
-    }, async (request, reply) => {
-        try {
-            const sessions = await getUserSessionsController(request.user.userId);
-            return {
-                success: true,
-                sessions,
-            };
-        }
-        catch (err) {
-            console.error("GET USER SESSIONS ERROR:", err);
-            return reply.status(500).send({
-                success: false,
-                error: String(err),
-            });
-        }
+    }, async (request) => {
+        const sessions = await getUserSessionsController(request.user.userId);
+        return {
+            success: true,
+            sessions,
+        };
     });
     // 5. POST: /api/session/:sessionId/summary
     app.post("/:sessionId/summary", {
         preHandler: authMiddleware,
-    }, async (request, reply) => {
+    }, async (request) => {
         const { sessionId } = request.params;
-        const existing = await db.session.findUnique({
-            where: { id: sessionId },
-            select: { userId: true },
-        });
-        if (!existing) {
-            return reply.status(404).send({
-                success: false,
-                message: "Session not found",
-            });
-        }
-        if (existing.userId !== request.user.userId) {
-            return reply.status(403).send({
-                success: false,
-                message: "Forbidden",
-            });
-        }
+        await assertSessionOwner(sessionId, request.user.userId);
         const session = await regenerateSummaryController(sessionId);
         return {
             success: true,
@@ -100,24 +61,9 @@ export async function sessionRoutes(app) {
     // 6. DELETE: /api/session/:sessionId
     app.delete("/:sessionId", {
         preHandler: authMiddleware,
-    }, async (request, reply) => {
+    }, async (request) => {
         const { sessionId } = request.params;
-        const existing = await db.session.findUnique({
-            where: { id: sessionId },
-            select: { userId: true },
-        });
-        if (!existing) {
-            return reply.status(404).send({
-                success: false,
-                message: "Session not found",
-            });
-        }
-        if (existing.userId !== request.user.userId) {
-            return reply.status(403).send({
-                success: false,
-                message: "Forbidden",
-            });
-        }
+        await assertSessionOwner(sessionId, request.user.userId);
         await deleteSessionController(sessionId);
         return {
             success: true,
@@ -126,21 +72,10 @@ export async function sessionRoutes(app) {
     // 7. GET: /api/session/:sessionId
     app.get("/:sessionId", {
         preHandler: authMiddleware,
-    }, async (request, reply) => {
+    }, async (request) => {
         const { sessionId } = request.params;
+        await assertSessionOwner(sessionId, request.user.userId);
         const session = await getSessionController(sessionId);
-        if (!session) {
-            return reply.status(404).send({
-                success: false,
-                message: "Session not found",
-            });
-        }
-        if (session.userId !== request.user.userId) {
-            return reply.status(403).send({
-                success: false,
-                message: "Forbidden",
-            });
-        }
         return {
             success: true,
             session,
