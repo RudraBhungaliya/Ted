@@ -94,16 +94,14 @@ export default function Home() {
                   <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
                   Audio & Screen Ready
                 </div>
-                {user?.quota && (
+                {user?.usage && (
                   <button
                     onClick={() => router.push("/billing")}
                     className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-50 border border-amber-200/80 text-amber-900 text-xs font-medium hover:bg-amber-100 transition-colors cursor-pointer"
                   >
                     <span>
-                      {user.quota.isPremium ? "Premium" : "Free"}:{" "}
-                      {user.quota.maxSessions != null
-                        ? `${user.quota.sessionsUsed}/${user.quota.maxSessions} sessions`
-                        : `${user.quota.sessionsUsed} sessions · Unlimited`}
+                      {user.usage.isPremium ? "Premium" : "Free"}:{" "}
+                      {user.usage.sessionsUsed} sessions
                     </span>
                   </button>
                 )}

@@ -2,7 +2,7 @@ import { FastifyInstance } from "fastify";
 import { authMiddleware } from "../../middleware/auth.js";
 import { db } from "../../db/client.js";
 import { analyzeAnswer } from "./service.js";
-import { getUserQuotaOverview } from "../usage/usage.service.js";
+import { getUserUsageOverview } from "../usage/usage.service.js";
 
 export async function analyticsRoutes(app: FastifyInstance) {
   app.get(
@@ -191,12 +191,12 @@ export async function analyticsRoutes(app: FastifyInstance) {
       };
       });
 
-      const quota = await getUserQuotaOverview(userId);
+      const usage = await getUserUsageOverview(userId);
 
       return {
         success: true,
 
-        quota,
+        usage,
 
         global: {
           averageConfidence,

@@ -15,13 +15,10 @@ import Navbar from "../components/common/Navbar";
 import { billingApi } from "../lib/api/endpoints";
 import { getApiOrigin, getAuthHeaders } from "../lib/api/client";
 
-type QuotaInfo = {
+type UsageInfo = {
   isPremium: boolean;
   planTier: string;
   sessionsUsed: number;
-  maxSessions: number | null;
-  remainingSessions: number | null;
-  maxDurationMinutes: number | null;
   totalMinutes: number;
   totalTokens: number;
 };
@@ -51,7 +48,7 @@ export default function BillingPage() {
   const [user, setUser] = useState<any>(null);
   const [plans, setPlans] = useState<Plan[]>([]);
   const [subscription, setSubscription] = useState<Subscription | null>(null);
-  const [usage, setUsage] = useState<QuotaInfo | null>(null);
+  const [usage, setUsage] = useState<UsageInfo | null>(null);
   const [razorpay, setRazorpay] = useState<{
     configured: boolean;
     testMode: boolean;
@@ -77,8 +74,8 @@ export default function BillingPage() {
         const authData = await authResponse.json();
         if (authData.success && authData.data) {
           setUser(authData.data);
-          if (authData.data.quota) {
-            setUsage(authData.data.quota);
+          if (authData.data.usage) {
+            setUsage(authData.data.usage);
           }
         } else {
           router.push("/login");
@@ -389,25 +386,13 @@ export default function BillingPage() {
           )}
 
           {usage && (
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-5 pt-5 border-t border-stone-100">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mt-5 pt-5 border-t border-stone-100">
               <div className="p-3.5 rounded-2xl bg-stone-50 border border-stone-200/70">
                 <span className="text-[10px] text-stone-400 font-semibold uppercase block">
-                  Session Quota
+                  Sessions
                 </span>
                 <span className="text-sm font-bold text-stone-900">
-                  {usage.maxSessions != null
-                    ? `${usage.sessionsUsed} / ${usage.maxSessions}`
-                    : `${usage.sessionsUsed} (Unlimited)`}
-                </span>
-              </div>
-              <div className="p-3.5 rounded-2xl bg-stone-50 border border-stone-200/70">
-                <span className="text-[10px] text-stone-400 font-semibold uppercase block">
-                  Max Session Length
-                </span>
-                <span className="text-sm font-bold text-stone-900">
-                  {usage.maxDurationMinutes != null
-                    ? `${usage.maxDurationMinutes} min`
-                    : "Unlimited"}
+                  {usage.sessionsUsed}
                 </span>
               </div>
               <div className="p-3.5 rounded-2xl bg-stone-50 border border-stone-200/70">

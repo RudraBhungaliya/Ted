@@ -10,7 +10,7 @@ import {
   createOrderSchema,
   verifyPaymentSchema,
 } from "./validators/create-order.validator.js";
-import { getUserQuotaOverview } from "../usage/usage.service.js";
+import { getUserUsageOverview } from "../usage/usage.service.js";
 
 export class BillingController {
   async getPlans(request: FastifyRequest, reply: FastifyReply) {
@@ -23,7 +23,7 @@ export class BillingController {
 
   async getUsage(request: FastifyRequest, reply: FastifyReply) {
     const user = request.user as { userId: string };
-    const usage = await getUserQuotaOverview(user.userId);
+    const usage = await getUserUsageOverview(user.userId);
     return reply.status(200).send({
       success: true,
       data: usage,

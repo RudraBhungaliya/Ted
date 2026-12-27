@@ -45,7 +45,6 @@ async function startServer(port: number, env: Record<string, string>) {
       DEEPGRAM_API_BASE_URL: `${mocks.url}/v1`,
       AI_FIRST_TOKEN_TIMEOUT_MS: String(FIRST_TOKEN_TIMEOUT_MS),
       REALTIME_DISCONNECT_GRACE_MS: String(GRACE_MS),
-      SESSION_QUOTA_ENABLED: "true",
       ...env,
     },
   });
@@ -168,8 +167,7 @@ test("auth: signup, me, logout, revocation, login", async () => {
   const me = await call("/api/auth/me", { token: user.token });
   assert.equal(me.status, 200);
   assert.equal(me.json.data.email, user.email);
-  assert.equal(me.json.data.quota.maxSessions, 3);
-  assert.equal(me.json.data.quota.remainingSessions, 3);
+  assert.equal(me.json.data.usage.sessionsUsed, 0);
 
   assert.equal((await call("/api/auth/me")).status, 401);
   assert.equal((await call("/api/auth/me", { token: "garbage" })).status, 401);
@@ -293,7 +291,7 @@ test("billing: signatures, idempotent activation, configuration guard", async ()
     webhook("payment.captured", c, `pay_c_${user.id}`),
   ]);
   assert.equal(await daysLeft(), plan.durationDays * 3);
-  assert.equal((await call("/api/billing/usage", { token: user.token })).json.data.maxSessions, 250);
+  assert.equal((await call("/api/billing/usage", { token: user.token })).json.data.isPremium, true);
 
   assert.equal((await verify(user.token, "00")).status, 400);
   const other = await signup("billing-other");
@@ -353,7 +351,7 @@ test("ownership: 401 signed out, 403 wrong owner, 404 missing", async () => {
   assert.equal(await sessionStatus(id), "ACTIVE");
 });
 
-test("full session: realtime prompt, screen, transcript, summary, quota, delete", async () => {
+test("full session: realtime prompt, screen, transcript, summary, unlimited sessions, delete", async () => {
   const user = await signup("flow");
   const id = await createSession(user);
 
@@ -414,14 +412,16 @@ test("full session: realtime prompt, screen, transcript, summary, quota, delete"
   const ended = await connect(user.token, id);
   assert.equal(ended.closeCode, 4403, "ended sessions cannot be resumed");
 
-  // One session used; of five parallel requests only two may pass.
+  // The number of sessions is not limited, on the free plan either.
   const attempts = await Promise.all(
     Array.from({ length: 5 }, () =>
       call("/api/session/create", { token: user.token, body: { mode: "MEETING" } }),
     ),
   );
-  assert.deepEqual(attempts.map((a) => a.status).sort(), [200, 200, 400, 400, 400]);
-  assert.match(attempts.find((a) => a.status === 400)!.json.message, /3 of 3/);
+  assert.deepEqual(attempts.map((a) => a.status), [200, 200, 200, 200, 200]);
+  const all = await call("/api/session/user/all", { token: user.token });
+  assert.equal(all.status, 200);
+  assert.equal(all.json.sessions.length, 6);
 
   assert.equal((await call(`/api/session/${id}`, { method: "DELETE", token: user.token })).status, 200);
   assert.equal((await call(`/api/session/${id}`, { token: user.token })).status, 404);

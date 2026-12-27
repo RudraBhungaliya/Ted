@@ -24,7 +24,7 @@ graph TD
         FastifyServer["Fastify Server (:4000)"]
         AuthModule["Auth & Session Management"]
         RealtimeGW["WebSocket Realtime Gateway"]
-        BillingModule["Razorpay Billing & Quota"]
+        BillingModule["Razorpay Billing"]
         AnalyticsModule["Session Analytics & Summaries"]
         AudioPipeline["STT Pipeline (Deepgram nova-2)"]
         LLMOrchestrator["Streaming LLM (Gemini / Grok)"]
@@ -104,9 +104,10 @@ Runs alongside video conferencing applications, code editors, and browsers. Feat
 - An **audio check** before each session shows whether Ted hears your microphone and your computer, and how fast speech recognition connects.
 - **Live coaching** at the bottom of the overlay shows the length, pace and filler words of your current answer. The session page then shows them for the whole session, compared with your earlier ones.
 
-### 6. Subscription & Quota Enforcement
+### 6. Subscriptions
 - Tiered subscription plans (Monthly and Yearly Premium).
-- **Razorpay** checkout integration, webhook verification, and automatic session quota management.
+- **Razorpay** checkout integration and webhook verification.
+- The number and length of sessions is not limited on any plan.
 
 ---
 

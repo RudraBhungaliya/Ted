@@ -1,11 +1,8 @@
 import { db } from "../../db/client.js";
-import { lockUser } from "../../db/locks.js";
-import { BadRequestError } from "../../utils/error.js";
-import { billingRepository } from "../billing/billing.repository.js";
 import { getOwnedGoal } from "../goals/goal.service.js";
 import { getSpeakingTotals } from "../realtime/coaching.js";
 import { teardownRealtimeSession } from "../realtime/teardown.js";
-import { getMaxSessions, incrementUsageStats, } from "../usage/usage.service.js";
+import { incrementUsageStats } from "../usage/usage.service.js";
 import { generateSessionSummary } from "./summary.js";
 const SAME_SPEAKER_MERGE_WINDOW_MS = 30_000;
 function normalizeWords(text) {
@@ -111,24 +108,7 @@ function mapSessionTimeline(session) {
 export async function createSession(userId, mode, goalId) {
     if (goalId)
         await getOwnedGoal(goalId, userId);
-    const isPremium = await billingRepository.hasActiveSubscription(userId);
-    const maxSessions = getMaxSessions(isPremium);
-    const session = await db.$transaction(async (tx) => {
-        if (maxSessions !== null) {
-            // Without the lock, parallel requests could all pass the count check.
-            await lockUser(tx, userId);
-            const sessionCount = await tx.session.count({
-                where: {
-                    userId,
-                    status: { in: ["COMPLETED", "ACTIVE"] },
-                },
-            });
-            if (sessionCount >= maxSessions) {
-                throw new BadRequestError(`Session limit reached. You have used ${sessionCount} of ${maxSessions} allowed sessions. Please upgrade your plan.`);
-            }
-        }
-        return tx.session.create({ data: { userId, mode, goalId } });
-    });
+    const session = await db.session.create({ data: { userId, mode, goalId } });
     void incrementUsageStats(userId, { sessions: 1 });
     return session;
 }

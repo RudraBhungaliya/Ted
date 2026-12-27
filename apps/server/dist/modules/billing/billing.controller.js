@@ -3,7 +3,7 @@ import { env } from "../../config/env.js";
 import { isRazorpayConfigured, isRazorpayTestMode, } from "../../config/razorpay.js";
 import { validateSchema } from "../../utils/validate.js";
 import { createOrderSchema, verifyPaymentSchema, } from "./validators/create-order.validator.js";
-import { getUserQuotaOverview } from "../usage/usage.service.js";
+import { getUserUsageOverview } from "../usage/usage.service.js";
 export class BillingController {
     async getPlans(request, reply) {
         const plans = await billingService.getPlans();
@@ -14,7 +14,7 @@ export class BillingController {
     }
     async getUsage(request, reply) {
         const user = request.user;
-        const usage = await getUserQuotaOverview(user.userId);
+        const usage = await getUserUsageOverview(user.userId);
         return reply.status(200).send({
             success: true,
             data: usage,

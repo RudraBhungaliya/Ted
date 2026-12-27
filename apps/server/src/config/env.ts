@@ -23,12 +23,6 @@ const credential = z
   .default("")
   .transform((value) => (isPlaceholder(value) ? "" : value.trim()));
 
-const booleanFlag = (fallback: "true" | "false") =>
-  z
-    .enum(["true", "false"])
-    .default(fallback)
-    .transform((value) => value === "true");
-
 const envSchema = z
   .object({
     NODE_ENV: z.string().default("development"),
@@ -85,8 +79,6 @@ const envSchema = z
       .int()
       .positive()
       .default(15000),
-
-    SESSION_QUOTA_ENABLED: booleanFlag("true"),
   })
   .superRefine((value, ctx) => {
     if (

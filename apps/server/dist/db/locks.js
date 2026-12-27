@@ -1,5 +1,5 @@
 /**
- * Serializes transactions that read then write per-user state (quota counts,
+ * Serializes transactions that read then write per-user state (goal counts,
  * subscription expiry). Held until the surrounding transaction ends.
  */
 export async function lockUser(tx, userId) {

@@ -3,7 +3,7 @@ import { signup, login, loginOrSignupWithGoogle, } from "./auth.service.js";
 import { validateSchema, } from "../../utils/validate.js";
 import { verifyRefreshToken, verifyToken, generateAccessToken, } from "../../lib/jwt.js";
 import { revokeUserTokens, isTokenRevoked, } from "./auth.session.js";
-import { getUserQuotaOverview } from "../usage/usage.service.js";
+import { getUserUsageOverview } from "../usage/usage.service.js";
 import { ACCESS_COOKIE, REFRESH_COOKIE, } from "../../lib/cookies.js";
 import { setAuthCookies, clearAuthCookie, } from "../../lib/cookies.js";
 import { authMiddleware, readBearerToken, } from "../../middleware/auth.js";
@@ -105,12 +105,12 @@ export async function authRoutes(app) {
     app.get("/me", {
         preHandler: authMiddleware,
     }, async (request, reply) => {
-        const quota = await getUserQuotaOverview(request.user.userId);
+        const usage = await getUserUsageOverview(request.user.userId);
         return reply.send({
             success: true,
             data: {
                 ...request.user,
-                quota,
+                usage,
             },
         });
     });

@@ -28,7 +28,7 @@ import {
     isTokenRevoked,
 } from "./auth.session.js";
 
-import { getUserQuotaOverview } from "../usage/usage.service.js";
+import { getUserUsageOverview } from "../usage/usage.service.js";
 
 import {
     ACCESS_COOKIE,
@@ -191,13 +191,13 @@ export async function authRoutes(
             preHandler: authMiddleware,
         },
         async (request, reply) => {
-            const quota = await getUserQuotaOverview(request.user!.userId);
+            const usage = await getUserUsageOverview(request.user!.userId);
 
             return reply.send({
                 success: true,
                 data: {
                     ...request.user,
-                    quota,
+                    usage,
                 },
             });
 
