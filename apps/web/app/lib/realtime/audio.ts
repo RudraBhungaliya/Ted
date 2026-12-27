@@ -2,6 +2,7 @@ import {
   acquireScreenShareStream,
   releaseScreenShareStream,
 } from "../screen/capture";
+import { createCaptureNode, type CaptureBlock } from "./capture-node";
 import { encodeStereoPcm16, StreamResampler } from "./pcm";
 
 export type AudioStartResult = {
@@ -106,9 +107,8 @@ export class AudioEngine {
       // An input without a connected source is silent, so a missing microphone
       // or missing system audio needs no placeholder.
       const merger = context.createChannelMerger(2);
-      const processor = context.createScriptProcessor(4096, 2, 2);
-      const mute = context.createGain();
-      mute.gain.value = 0;
+      const captureNode = await createCaptureNode(context);
+      assertNotCancelled();
 
       if (micStream) {
         context.createMediaStreamSource(micStream).connect(merger, 0, 0);
@@ -116,26 +116,24 @@ export class AudioEngine {
       if (systemAudio) {
         context.createMediaStreamSource(systemAudio).connect(merger, 0, 1);
       }
-      merger.connect(processor);
-      // The processor only runs while it is connected to the destination.
-      processor.connect(mute);
-      mute.connect(context.destination);
+      merger.connect(captureNode);
+      // Keeps the node running. It never writes to its output, so it is silent.
+      captureNode.connect(context.destination);
 
       const micResampler = new StreamResampler(context.sampleRate);
       const systemResampler = new StreamResampler(context.sampleRate);
 
-      processor.onaudioprocess = ({ inputBuffer }) => {
+      captureNode.port.onmessage = ({ data }: MessageEvent<CaptureBlock>) => {
         const chunk = encodeStereoPcm16(
-          micResampler.process(inputBuffer.getChannelData(0)),
-          systemResampler.process(inputBuffer.getChannelData(1)),
+          micResampler.process(data[0]),
+          systemResampler.process(data[1]),
         );
         if (chunk.byteLength > 0) this.onChunk(chunk);
       };
       cleanups.push(() => {
-        processor.onaudioprocess = null;
-        processor.disconnect();
+        captureNode.port.onmessage = null;
+        captureNode.disconnect();
         merger.disconnect();
-        mute.disconnect();
       });
 
       this.release = releaseAll;
