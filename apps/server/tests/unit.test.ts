@@ -14,8 +14,9 @@ const { verifyPaymentSignature, verifyWebhookSignature } = await import(
 );
 const { isAllowedOrigin } = await import("../src/config/cors.js");
 const { isPlaceholder } = await import("../src/config/env.js");
-const { encodeStereoPcm16, measureLevels, StreamResampler } = await import(
-  "../../web/app/lib/realtime/pcm.js"
+const { measureLevels } = await import("../../web/app/lib/realtime/pcm.js");
+const { encodeStereoPcm16, StreamResampler } = await import(
+  "../../web/public/capture-worklet.js"
 );
 
 const { buildGoalContext, selectRelevantText, splitIntoChunks } = await import(

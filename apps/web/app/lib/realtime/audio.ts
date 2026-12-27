@@ -2,8 +2,7 @@ import {
   acquireScreenShareStream,
   releaseScreenShareStream,
 } from "../screen/capture";
-import { createCaptureNode, type CaptureBlock } from "./capture-node";
-import { encodeStereoPcm16, StreamResampler } from "./pcm";
+import { createCaptureNode } from "./capture-node";
 
 export type AudioStartResult = {
   hasMicrophone: boolean;
@@ -120,15 +119,8 @@ export class AudioEngine {
       // Keeps the node running. It never writes to its output, so it is silent.
       captureNode.connect(context.destination);
 
-      const micResampler = new StreamResampler(context.sampleRate);
-      const systemResampler = new StreamResampler(context.sampleRate);
-
-      captureNode.port.onmessage = ({ data }: MessageEvent<CaptureBlock>) => {
-        const chunk = encodeStereoPcm16(
-          micResampler.process(data[0]),
-          systemResampler.process(data[1]),
-        );
-        if (chunk.byteLength > 0) this.onChunk(chunk);
+      captureNode.port.onmessage = ({ data }: MessageEvent<ArrayBuffer>) => {
+        if (data.byteLength > 0) this.onChunk(data);
       };
       cleanups.push(() => {
         captureNode.port.onmessage = null;
